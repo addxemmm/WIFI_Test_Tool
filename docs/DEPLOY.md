@@ -1,149 +1,225 @@
 # 部署与运维
 
-## 1. 环境要求（目标 Linux 宿主机）
+## 1. 环境要求
 
-- x86_64 Linux（实测 Ubuntu 24.04.5 LTS，内核 `6.17.0-29-generic`）
-- Docker + Docker Compose v2
-- 一块宿主机内核已驱动的 USB 无线网卡：
-  - **推荐 MediaTek MT7612U（Mercusys/MERCURY AC1200）**：宿主 `mt76x2u` 原生驱动，扫描/热点/DeAuth/抓包/注入/DoS 全部可用；冷插时的虚拟 CD-ROM 模式由容器自动切换（见第 2 节）。
-  - TP-Link Archer T9UH v1（`2357:0106`，RTL8814AU，宿主机 `rtw88_8814au`）：同样支持全部功能，无需模式切换。
+- **主机**：x86_64 Linux（建议 Ubuntu 22.04/24.04），已安装 Docker 24+ 与 Docker Compose v2。
+- **权限**：容器以 `privileged: true`、`network_mode: host` 运行，需在专用测试主机上部署。
+- **无线网卡**：至少一块宿主机原生驱动支持的 USB 无线网卡（推荐 MediaTek MT7612U，`mt76x2u`；或 TP-Link Archer T9UH v1，`rtw88_8814au`）。
+- **可选**：Python 3 + `paramiko`（仅远程发布脚本需要，安装方式见脚本说明）。
 
-不需要 `/dev/kvm`，不需要 `fragattacks:1.0` 旧镜像，不需要也不支持更换宿主机内核或无线驱动。
+检查主机：
+
+```bash
+docker version
+docker compose version
+iw dev
+lsusb | grep -Ei '2c4e:0103|2357:0106|0e8d:2870'
+```
 
 ## 2. 网卡与模式切换
 
-MT7612U 每次冷启动或重新上电会先以虚拟 CD-ROM 出现（`0e8d:2870`，卷标 `MERCURY`，出现 `/dev/sr0`），执行一次 SCSI eject 后才变成 Wi-Fi 设备（`2c4e:0103`，`mt76x2u`）。
+MediaTek MT7612U 冷插时可能先以虚拟 CD-ROM 出现（USB ID `0e8d:2870`，卷标 `MERCURY`），需要切换到 Wi-Fi 模式（`2c4e:0103`）。
 
-- **容器自动处理**：`entrypoint.sh` 每 2 秒轮询 `/sys/bus/usb/devices`，发现 `0e8d:2870` 时通过 `/dev/bus/usb` 执行 `usb_modeswitch -K -W -v 0e8d -p 2870`，把设备切到 Wi-Fi 模式（`docker logs wifi-test-tool` 中可见 `[wifi-test-tool] MediaTek ... switching` 日志）。宿主机无需安装 `usb-modeswitch` 或 udev 规则。
-- **手动兜底**（例如直接在宿主机测试）：
+- **容器自动处理**：`deploy/docker/entrypoint.sh` 每 2 秒检查 `/sys/bus/usb/devices`，发现 `0e8d:2870` 时通过 `/dev/bus/usb` 执行 `usb_modeswitch -K -W -v 0e8d -p 2870`；宿主机无需安装 `usb-modeswitch` 或 udev 规则。
+- **手动兜底**：
 
 ```bash
-sudo usb_modeswitch -K -W -v 0e8d -p 2870   # 或直接 eject /dev/sr0
-lsusb | grep 2c4e:0103                       # 应出现 Mercucys INC 802.11ac WLAN
-ip -br link | grep wlx                       # 应出现 wlx... 接口
+sudo usb_modeswitch -K -W -v 0e8d -p 2870   # 或 eject /dev/sr0
+lsusb | grep 2c4e:0103
+ip -br link | grep wlx
 ```
 
 ## 3. 构建与启动
 
-镜像只依赖 `ubuntu:22.04` 基础镜像；Node.js 20 与 Go 1.22 在构建阶段以下载 tarball 方式安装，不依赖拉取 `node`/`golang` 大镜像。
+在仓库根目录执行：
 
 ```bash
-cd /home/emba/workspace/WIFI_Test_Tool
-docker compose -f deploy/docker/docker-compose.yml build
-docker compose -f deploy/docker/docker-compose.yml up -d
+cp .env.example .env
+# 按需修改端口、时区、镜像源等（见 docs/CONFIGURATION.md）
+
+docker compose -f deploy/docker/docker-compose.yml --env-file .env build
+docker compose -f deploy/docker/docker-compose.yml --env-file .env up -d
 ```
 
-网络受限时可在 `.env` 或命令行覆盖下载源（国内环境实测可用）：
-
-```bash
-WIFI_GO_MIRROR=https://mirrors.aliyun.com/golang \
-WIFI_NODE_MIRROR=https://npmmirror.com/mirrors/node \
-WIFI_NPM_REGISTRY=https://registry.npmmirror.com \
-docker compose -f deploy/docker/docker-compose.yml build
-```
+仅使用默认配置时可不创建 `.env`，省略 `--env-file .env` 即可。
 
 构建阶段：
 
-1. `web-builder`：下载 Node 20，`npm install` 并 `vite build` 生成 `web/dist`；
-2. `go-builder`：下载 Go 1.22，把前端 dist 内嵌进 Go 二进制；
-3. 运行时镜像：安装 `aircrack-ng`、`mdk4`、`hostapd`、`dnsmasq-base`、`iw`、`tcpdump`、`tshark`、`macchanger`、`usb-modeswitch` 等，拷贝二进制、内置字典与 entrypoint。
+1. `web-builder`：安装 Node.js 20 与 npm 依赖，`vite build` 生成前端静态资源；
+2. `go-builder`：安装 Go 1.22，内嵌前端资源并静态编译 Go 二进制；
+3. 运行时镜像：基于 `ubuntu:22.04` 安装 `aircrack-ng`、`mdk4`、`hostapd`、`dnsmasq-base`、`iw`、`tcpdump`、`tshark`、`macchanger`、`usb-modeswitch`、`curl` 等工具，拷贝二进制、内置字典与 entrypoint。
 
-容器运行参数（已写入 compose）：
+Compose 运行参数：
 
-- `network_mode: host`：hostapd/dnsmasq/mdk4/aireplay-ng 需要直接操作宿主机网络命名空间的无线接口，钓鱼门户绑定 `192.168.12.1:80`。
-- `privileged: true`：NET_ADMIN/NET_RAW、hostapd 控制、rfkill 等。
-- `-v /dev/bus/usb:/dev/bus/usb`：`usb_modeswitch` 自动切换 MT7612U 所需（普通 hostapd/抓包走内核 nl80211，不需要 USB 设备节点）。
-- `-v wifi-data:/data`：抓包文件、上传字典与合规证据文件（`/data/evidence`）。
+- `network_mode: host`：直接操作宿主机无线接口与网络命名空间，Web 监听 `WIFI_LISTEN`（默认 `0.0.0.0:18080`）。
+- `privileged: true`：NET_ADMIN/NET_RAW、hostapd 控制、rfkill、iptables 等。
+- `init: true`：回收子进程并转发信号；`stop_grace_period: 25s` 等待热点/门户与 HTTP 服务优雅退出。
+- `/dev/bus/usb:/dev/bus/usb`：MT7612U 模式切换。
+- `wifi-data:/data`：抓包、上传字典与合规证据。
+- 内置健康检查：每 15 秒探测 `http://127.0.0.1:<WIFI_LISTEN 端口>/api/v1/health`，`docker ps` 可查看 `healthy` 状态。
 
-## 4. 部署到测试主机 192.168.100.247
-
-```powershell
-cd C:\Onedrive\Workspace\addx\sdr\WIFI_tools\WiFi_Test_Tool
-$env:WIFI_REMOTE_PASSWORD = '<remote-password>'
-$env:WIFI_GO_MIRROR = 'https://mirrors.aliyun.com/golang'
-$env:WIFI_NODE_MIRROR = 'https://npmmirror.com/mirrors/node'
-$env:WIFI_NPM_REGISTRY = 'https://registry.npmmirror.com'
-python scripts\deploy_to_remote.py --host 192.168.100.247 --user emba `
-  --remote-dir /home/emba/workspace/WIFI_Test_Tool --up
-```
-
-脚本会打包源码（排除 node_modules/.git/大文件）、上传到远端、清理旧的 `web/internal/cmd/scripts/deploy/docs` 后解压，再执行 `docker compose build` 与 `up -d`，并轮询 `/api/v1/health`。密码只从命令行或环境变量读取，不写入仓库。上面的三个 `WIFI_*_MIRROR/REGISTRY` 变量会转发给远端的 `docker compose build`。
-
-也可以 SSH 上远端手工执行：
+常用 Make 目标（在仓库根目录执行）：
 
 ```bash
-cd /home/emba/workspace/WIFI_Test_Tool
-docker compose -f deploy/docker/docker-compose.yml up -d --build
+make docker      # 构建镜像（透传 .env）
+make up          # 构建并启动（docker compose up -d --build）
+make down        # 停止并移除容器（保留 wifi-data 卷）
+make logs        # 跟踪容器日志
+make smoke       # 对 http://127.0.0.1:18080 执行冒烟测试
 ```
 
-## 5. 验证
+## 4. 验证
 
 ```bash
 bash scripts/smoke.sh http://127.0.0.1:18080
+docker ps --filter name=wifi-test-tool
 ```
 
-手工检查：
+`smoke.sh` 检查健康状态、系统信息与工具链、DoS 模式、钓鱼模板、合规模板与前端入口，不会触发主动无线测试。
+
+手工验证：
 
 ```bash
-# 健康与系统状态
-curl -s http://127.0.0.1:18080/api/v1/health
-curl -s http://127.0.0.1:18080/api/v1/system | python3 -m json.tool | head -60
+# 健康检查
+curl -fsS http://127.0.0.1:18080/api/v1/health
 
-# 网卡接口
-curl -s http://127.0.0.1:18080/api/v1/interfaces | python3 -m json.tool
+# 系统、接口与工具链
+curl -fsS http://127.0.0.1:18080/api/v1/system | python3 -m json.tool | head -80
+curl -fsS http://127.0.0.1:18080/api/v1/interfaces | python3 -m json.tool
 
-# 真实扫描
-curl -s -X POST http://127.0.0.1:18080/api/v1/scan \
-  -H 'Content-Type: application/json' -d '{"interface":"wlx004bf368a52a"}'
+# 真实扫描（将 <iface> 替换为发现的无线接口名）
+curl -fsS -X POST http://127.0.0.1:18080/api/v1/scan \
+  -H 'Content-Type: application/json' -d '{"interface":"<iface>"}'
+
+# 合规模板
+curl -fsS http://127.0.0.1:18080/api/v1/compliance/templates | python3 -m json.tool | head -40
 ```
+
+浏览器访问 `http://<宿主机IP>:18080`，依次验证概览、热点扫描与认证检测、热点管理、明文传输检测、端口开放检测、Wi-Fi 钓鱼测试、DeAuth、握手抓包与破解、Wi-Fi DoS、WIDS、PCAP 流量分析、安全合规评估、任务中心、系统与工具链。
+
+## 5. 远程发布（deploy_to_remote.py）
+
+`scripts/deploy_to_remote.py` 用于从开发机将源码打包上传到远程 Linux 主机，并在远端执行 `docker compose build` / `up -d`、等待健康检查与可选冒烟测试。依赖 Python 3 与 `paramiko`：
 
 ```bash
-# 合规模板与任务
-curl -s http://127.0.0.1:18080/api/v1/compliance/templates | python3 -m json.tool | head -40
-curl -s -X POST http://127.0.0.1:18080/api/v1/compliance/assessments \
-  -H 'Content-Type: application/json' \
-  -d '{"name":"smoke","version":"1.0","dut":{"vendor":"test","model":"dev","mode":"AP"}}'
-
-# PCAP 分析（使用 captures 卷中已有抓包）
-curl -s -X POST http://127.0.0.1:18080/api/v1/analysis/pcap \
-  -H 'Content-Type: application/json' -d '{"capture":"<capture-name>.pcap"}' | python3 -m json.tool | head -60
-
-# WIDS 短时被动抓包（后台任务；用 /jobs/{id} 查询结果）
-curl -s -X POST http://127.0.0.1:18080/api/v1/wids \
-  -H 'Content-Type: application/json' -d '{"interface":"wlx004bf368a52a","duration_sec":15,"channel":0}'
+pip install -r scripts/requirements.txt
 ```
 
-浏览器访问 `http://192.168.100.247:18080`（桌面端 Chromium/Firefox），依次验证概览、扫描与认证检测（含扫描级发现/WPS 详情）、热点管理、Wi-Fi 钓鱼、DeAuth、握手抓包与破解（含规则扩展）、明文检测、PCAP 流量分析、WIDS 无线入侵检测、端口扫描（含基线/风险发现）、Wi-Fi DoS 测试、安全合规评估（WIFI_COMP_001~010、证据上传、报告与 ZIP 导出）、任务中心、系统与工具链。
-
-## 6. 常用运维
+使用密码认证（推荐通过环境变量传入，不写入 shell 历史或仓库）：
 
 ```bash
-cd /home/emba/workspace/WIFI_Test_Tool
-docker compose -f deploy/docker/docker-compose.yml ps
-docker logs -f --tail 200 wifi-test-tool
-docker compose -f deploy/docker/docker-compose.yml restart
-docker compose -f deploy/docker/docker-compose.yml down        # 保留 wifi-data 卷
-docker volume rm wifi_test_tool_wifi-data                      # 清空抓包与上传字典（按需）
+export WIFI_REMOTE_HOST=<remote-host>
+export WIFI_REMOTE_USER=<remote-user>
+export WIFI_REMOTE_PASSWORD='<password>'
+python3 scripts/deploy_to_remote.py \
+  --remote-dir /opt/wifi-test-tool \
+  --up --smoke
 ```
 
-数据位置：
+使用 SSH 密钥认证：
 
-- 抓包：`/data/captures`（下载/删除通过 API 或卷）
-- 上传字典：`/data/wordlists`
-- 合规证据：`/data/evidence/<assessment-id>/`（对应 `WIFI_EVIDENCE_DIR`；评估元数据在内存，重启后请重新创建任务并重新挂接证据，或提前导出 ZIP 归档）
-- 热点/钓鱼运行时文件：`/run/wifi-test-tool/`（容器内临时目录）
+```bash
+python3 scripts/deploy_to_remote.py \
+  --host <remote-host> --user <remote-user> --key ~/.ssh/id_ed25519 \
+  --remote-dir /opt/wifi-test-tool --up --smoke
+```
 
-## 7. 故障排查
+常用选项：
 
-| 现象 | 排查 |
+| 选项 / 环境变量 | 说明 |
 | --- | --- |
-| 系统页没有无线网卡 | `docker logs wifi-test-tool` 查看是否有 `MediaTek 0e8d:2870 ... switching`；`lsusb` 应显示 `2c4e:0103`；确认宿主机 `iw dev` 能看到接口 |
-| MT7612U 显示 `0e8d:2870` / 卷标 `MERCURY` | 仍处于虚拟 CD-ROM 模式。容器需运行并挂载 `/dev/bus/usb`；也可手动执行 `usb_modeswitch -K -W -v 0e8d -p 2870` 或 `eject /dev/sr0` |
-| 扫描为空或报权限错误 | 容器需 `--privileged` 与 `--net=host`；确认不是选到了上行链路接口；`iw dev <iface> scan` 手动验证 |
-| 热点启动失败 | 查看 `/api/v1/ap` 的 `error`/`log_tail`；确认接口未被 NetworkManager 或残留 hostapd 占用；80 端口被占用时钓鱼门户启动会返回 409 |
-| DeAuth/注入失败 | 确认网卡驱动支持 monitor 与注入（MT7612U/rtl8814au 实测正常）；检查是否有残留 `wttmon*` 接口：`iw dev` |
-| 构建下载超时 | 使用 `WIFI_GO_MIRROR` / `WIFI_NODE_MIRROR` / `WIFI_NPM_REGISTRY` 指向国内镜像 |
-| 容器健康检查失败 | `docker logs --tail 100 wifi-test-tool`；确认 `/data` 卷与 `/run/wifi-test-tool` 可写 |
-| WIDS/PCAP 分析结果为空或字段缺失 | 确认容器内 `tshark` 可用（`/api/v1/tools`）；WIDS 需临时创建 `wttmonN` monitor 接口并访问无线网卡；检查是否正在热点/钓鱼任务中占用同一接口（409） |
-| 合规自动评估报目标 BSSID 未找到 | 确认网卡可扫描到目标 AP，并核对 BSSID；自动评估会实时执行 `iw scan` 后按 BSSID 匹配 |
-| 评估重启后丢失 | 评估元数据仅存内存（无数据库设计）；证据文件仍在 `/data/evidence`，重要任务请及时通过「导出证据包 ZIP」归档 |
+| `--host` / `WIFI_REMOTE_HOST` | 远程主机（必填，可用环境变量提供） |
+| `--user` / `WIFI_REMOTE_USER` | SSH 用户名（必填，可用环境变量提供） |
+| `--port` / `WIFI_REMOTE_PORT` | SSH 端口，默认 22 |
+| `--password` / `WIFI_REMOTE_PASSWORD` | SSH 密码（使用密钥或 agent 时可省略） |
+| `--key` / `WIFI_REMOTE_KEY` | SSH 私钥路径（可选；不提供密码与密钥时尝试 SSH agent/默认密钥） |
+| `--remote-dir` / `WIFI_REMOTE_DIR` | 远程部署目录，默认 `/opt/wifi-test-tool` |
+| `--base-url` / `WIFI_REMOTE_BASE_URL` | 远端健康检查与冒烟测试基础地址，默认 `http://127.0.0.1:18080` |
+| `--no-build` | 跳过 `docker compose build`，仅同步源码并可选启动 |
+| `--up` | 启动/重建容器并等待 `/api/v1/health` 返回 `ok` |
+| `--smoke` | 服务就绪后执行远端 `scripts/smoke.sh` |
+
+远程主机需要预先安装 Docker、Compose v2，并具备已接入的无线网卡。脚本会透传本地已导出的 `WIFI_*` 构建/运行变量（如 `WIFI_GO_MIRROR`、`WIFI_NODE_MIRROR`、`WIFI_NPM_REGISTRY`、`WIFI_LISTEN`、`WIFI_AP_IP`、`WIFI_PORTAL_PORT`、`TZ`、`WIFI_IMAGE` 等）到远端 Compose；未导出的变量使用远端环境或默认值。脚本不会打包本地 `.env`，避免密钥上传。
+
+## 6. systemd 自启动（可选）
+
+使用 Docker Compose 部署时，`restart: unless-stopped` 已保证容器异常退出后自动重启。如需主机启动时自动拉起 Compose 项目，可使用示例单元：
+
+```bash
+# 先准备部署目录与 .env（可从 .env.example 复制）
+sudo cp deploy/systemd/wifi-test-tool.service /etc/systemd/system/
+# 按实际部署路径修改 WorkingDirectory、EnvironmentFile 与 ExecStart/ExecStop
+sudo systemctl daemon-reload
+sudo systemctl enable --now wifi-test-tool
+```
+
+> systemd 单元示例默认部署目录为 `/opt/wifi-test-tool` 且使用该目录下的 `.env`；若不需要 systemd，直接使用 `restart: unless-stopped` 即可。
+
+## 7. 升级、回滚与数据备份
+
+升级：
+
+```bash
+git pull --ff-only
+# 或使用远程发布脚本 --up --smoke
+docker compose -f deploy/docker/docker-compose.yml --env-file .env up -d --build
+bash scripts/smoke.sh http://127.0.0.1:18080
+```
+
+说明：
+
+- 抓包、上传字典与合规证据位于 `wifi-data` 卷，升级/重建容器不会删除。
+- 评估元数据、任务历史、热点/钓鱼会话保存在内存，容器重建后清空；升级前请导出需要的合规 ZIP 证据包。
+- 回滚：切换到上一版本 tag/commit 后重新执行 `docker compose ... up -d --build`；或使用旧镜像标签启动。
+
+备份与恢复：
+
+```bash
+# 备份命名卷（卷名以 docker volume ls 为准）
+docker run --rm -v wifi_test_tool_wifi-data:/data -v "$PWD":/backup alpine \
+  tar czf /backup/wifi-data-$(date +%F).tar.gz -C /data .
+
+# 恢复
+docker run --rm -v wifi_test_tool_wifi-data:/data -v "$PWD":/backup alpine \
+  sh -c 'rm -rf /data/* && tar xzf /backup/wifi-data-<date>.tar.gz -C /data'
+```
+
+## 8. 常用运维命令
+
+```bash
+docker compose -f deploy/docker/docker-compose.yml ps
+docker compose -f deploy/docker/docker-compose.yml logs -f --tail 200 wifi-test-tool
+docker compose -f deploy/docker/docker-compose.yml restart
+docker compose -f deploy/docker/docker-compose.yml down       # 停止，保留数据卷
+docker compose -f deploy/docker/docker-compose.yml down -v    # 停止并删除数据卷（谨慎）
+```
+
+容器内数据位置：
+
+- 抓包：`/data/captures`
+- 上传字典：`/data/wordlists`
+- 合规证据：`/data/evidence/<assessment-id>/`
+- 运行期临时文件：`/run/wifi-test-tool/`（容器重建后清空）
+
+## 9. 故障排查
+
+| 现象 | 排查与处理 |
+| --- | --- |
+| 系统页没有无线网卡 | `docker logs wifi-test-tool` 查看 USB 模式切换日志；`lsusb` 应显示 Wi-Fi USB ID；确认宿主机 `iw dev` 有接口且容器挂载了 `/dev/bus/usb` |
+| MT7612U 显示 `0e8d:2870` | 仍处于虚拟 CD-ROM 模式：确认容器运行并挂载 `/dev/bus/usb`；或手动执行 `sudo usb_modeswitch -K -W -v 0e8d -p 2870` |
+| 扫描为空或权限错误 | 确认容器 `privileged: true` 与 `network_mode: host`；确认未选择上行链路；在宿主机执行 `iw dev <iface> scan` 对照 |
+| 热点启动失败 | 查看 `GET /api/v1/ap` 的 `error` / `log_tail`；确认接口未被 NetworkManager 或残留 hostapd 占用；钓鱼门户端口被占用时返回 409 |
+| DeAuth / 注入 / WIDS 失败 | 确认驱动支持 monitor 与帧注入；检查残留 `wttmon*`：`iw dev`；确认接口未被热点占用（409） |
+| WIDS / PCAP 分析为空或字段缺失 | 确认 `/api/v1/tools` 中 `tshark` 可用；WIDS 需要成功创建 monitor 接口并捕获到 802.11 帧；检查任务日志 |
+| 合规自动评估报未找到目标 BSSID | 目标 AP 需在当前扫描结果中；核对 BSSID 与网卡覆盖范围；扫描操作需要接口可用 |
+| 合规证据/任务重启后丢失 | 元数据按设计保存在内存；证据文件在 `/data/evidence`，评估前请导出 ZIP 归档 |
+| 容器健康检查失败 | `docker logs --tail 100 wifi-test-tool`；确认 `/data` 与 `/run/wifi-test-tool` 可写；确认 `WIFI_LISTEN` 端口与检查端口一致 |
+| 构建下载超时 | 在 `.env` 中设置 `WIFI_GO_MIRROR`、`WIFI_NODE_MIRROR`、`WIFI_NPM_REGISTRY` 指向可用镜像源 |
+| 远程发布脚本报认证失败 | 检查 `WIFI_REMOTE_HOST/USER/PASSWORD` 或 `--key` 权限；确认 SSH 可登录且远端有 Docker 权限；必要时检查 `WIFI_REMOTE_PORT` |
+
+日志查看：
+
+```bash
+docker logs --tail 200 wifi-test-tool
+docker compose -f deploy/docker/docker-compose.yml logs --tail 200 wifi-test-tool
+```

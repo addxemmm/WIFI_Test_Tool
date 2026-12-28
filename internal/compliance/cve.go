@@ -7,11 +7,9 @@ import (
 	"strings"
 )
 
-// CVEReference describes one FragAttacks CVE baseline entry (corrected IDs
-// per WIFI安全合规检测方案 v2.0).
+// CVEReference describes one Wi-Fi protocol-stack CVE baseline entry.
 type CVEReference struct {
 	ID             string `json:"id"`
-	LegacyCase     string `json:"legacy_case"`
 	Name           string `json:"name"`
 	Component      string `json:"component"`
 	Description    string `json:"description"`
@@ -19,33 +17,33 @@ type CVEReference struct {
 	AffectsHostapd bool   `json:"affects_hostapd"`
 }
 
-// FragAttacksCVEs is the corrected 9-CVE list used by WIFI_COMP_010.
-var FragAttacksCVEs = []CVEReference{
-	{"CVE-2020-24588", "WIFI_CASE_1013", "A-MSDU 聚合帧设计缺陷", "mac80211 / 驱动 / 芯片固件",
+// WiFiStackCVEs is the 9-CVE baseline list used by WIFI_COMP_010.
+var WiFiStackCVEs = []CVEReference{
+	{"CVE-2020-24588", "A-MSDU 聚合帧设计缺陷", "mac80211 / 驱动 / 芯片固件",
 		"恶意 A-MSDU 标志可使受害者把正常加密帧当作聚合帧解析，从而注入明文数据。",
-		"升级 Linux 内核/驱动至含 FragAttacks 修复的版本（上游 5.12.13 / 5.10.42 / 5.4.124 等）。", false},
-	{"CVE-2020-24587", "WIFI_CASE_1014", "混合密钥碎片重组", "mac80211 / 驱动 / 芯片固件",
+		"升级 Linux 内核/驱动至包含修复的版本（上游 5.12.13 / 5.10.42 / 5.4.124 等）。", false},
+	{"CVE-2020-24587", "混合密钥碎片重组", "mac80211 / 驱动 / 芯片固件",
 		"不同密钥（如组密钥与单播密钥）加密的碎片可被重组，导致信息泄露。",
 		"升级内核与无线驱动/固件，并确认厂商回移补丁。", false},
-	{"CVE-2020-24586", "WIFI_CASE_1015", "分片缓存未清空", "mac80211 / 驱动 / 芯片固件",
+	{"CVE-2020-24586", "分片缓存未清空", "mac80211 / 驱动 / 芯片固件",
 		"重新连接后未清空分片缓存，攻击者可注入/拼接旧分片内容。",
 		"升级内核与驱动/固件，确认断开重连时分片缓存已清空。", false},
-	{"CVE-2020-26146", "WIFI_CASE_1016", "非连续 PN 分片重组", "mac80211 / 驱动 / 芯片固件",
+	{"CVE-2020-26146", "非连续 PN 分片重组", "mac80211 / 驱动 / 芯片固件",
 		"相邻分片使用非连续 packet number 仍被接受，可绕过重放/完整性检查。",
 		"升级内核与驱动/固件至修复版本。", false},
-	{"CVE-2020-26147", "WIFI_CASE_1017", "混合明文/加密分片重组", "mac80211 / 驱动 / 芯片固件",
+	{"CVE-2020-26147", "混合明文/加密分片重组", "mac80211 / 驱动 / 芯片固件",
 		"明文与密文分片混用时可被正确重组，导致明文数据注入。",
 		"升级内核与驱动/固件至修复版本。", false},
-	{"CVE-2020-26140", "WIFI_CASE_1018", "明文数据帧错误接收", "mac80211 / 驱动 / 芯片固件",
+	{"CVE-2020-26140", "明文数据帧错误接收", "mac80211 / 驱动 / 芯片固件",
 		"受信任网络中的明文数据帧应被丢弃，部分实现错误接受明文帧。",
 		"升级内核与驱动/固件至修复版本。", false},
-	{"CVE-2020-26143", "WIFI_CASE_1019", "明文/加密分片混合处理", "mac80211 / 驱动 / 芯片固件",
+	{"CVE-2020-26143", "明文/加密分片混合处理", "mac80211 / 驱动 / 芯片固件",
 		"以明文分片起始的分片帧可被接受，破坏机密性。",
 		"升级内核与驱动/固件至修复版本。", false},
-	{"CVE-2020-26145", "WIFI_CASE_1020", "广播分片接收处理", "客户端驱动 / 芯片固件 / mac80211",
+	{"CVE-2020-26145", "广播分片接收处理", "客户端驱动 / 芯片固件 / mac80211",
 		"广播地址的明文分片可被接收并解密/重组，泄露加密单播帧内容。",
 		"升级客户端驱动与固件，确认丢弃广播明文分片。", false},
-	{"CVE-2020-26144", "WIFI_CASE_1021", "EAPOL A-MSDU 处理", "wpa_supplicant / hostapd / 驱动",
+	{"CVE-2020-26144", "EAPOL A-MSDU 处理", "wpa_supplicant / hostapd / 驱动",
 		"EAPOL 帧被错误封装在 A-MSDU 中仍被接受，可能导致密钥/认证状态被操纵。",
 		"升级 wpa_supplicant/hostapd 至 2.10+ 并升级内核/驱动补丁。", true},
 }
@@ -76,7 +74,7 @@ func evalKernelVersion(v string) versionStatus {
 	const ref = "上游修复版本参考：5.12.13 / 5.10.42 / 5.4.124 / 4.19.194 / 4.14.236 / 4.9.273 / 4.4.273"
 	switch {
 	case major > 5 || (major == 5 && minor > 12):
-		return versionStatus{"fixed", fmt.Sprintf("内核 %d.%d.%d 高于 FragAttacks 修复基线（%s）", major, minor, patch, ref)}
+		return versionStatus{"fixed", fmt.Sprintf("内核 %d.%d.%d 高于协议栈修复基线（%s）", major, minor, patch, ref)}
 	case major == 5 && minor == 12:
 		if patch >= 13 {
 			return versionStatus{"fixed", fmt.Sprintf("内核 %d.%d.%d 已包含上游修复", major, minor, patch)}
@@ -166,7 +164,7 @@ func AuditCVEBaseline(req AutoRequest) CVEBaselineAuditResult {
 	hostapdBad := hs.Status == "vulnerable"
 	wpaBad := ws.Status == "vulnerable"
 
-	for _, cve := range FragAttacksCVEs {
+	for _, cve := range WiFiStackCVEs {
 		status := "unknown"
 		detail := cve.Description + " " + cve.FixReference
 		if ks.Status == "vulnerable" {
@@ -229,10 +227,10 @@ func AuditCVEBaseline(req AutoRequest) CVEBaselineAuditResult {
 	if len(res.Vulnerable) > 0 {
 		res.SuggestedStatus = "fail"
 		res.SuggestedRisk = "high"
-		res.Summary = fmt.Sprintf("检测到 %d 个 FragAttacks CVE 处于受影响版本基线或用户态组件版本低于 2.10：%s", len(res.Vulnerable), strings.Join(res.Vulnerable, ", "))
+		res.Summary = fmt.Sprintf("检测到 %d 个 Wi-Fi 协议栈 CVE 处于受影响版本基线或用户态组件版本低于 2.10：%s", len(res.Vulnerable), strings.Join(res.Vulnerable, ", "))
 		res.Findings = append(res.Findings, Finding{
 			Severity:    "high",
-			Title:       "FragAttacks 协议栈/固件补丁基线不满足",
+			Title:       "Wi-Fi 协议栈/固件补丁基线不满足",
 			Detail:      fmt.Sprintf("受影响 CVE：%s。内核判定：%s；hostapd：%s；wpa_supplicant：%s。", strings.Join(res.Vulnerable, ", "), ks.Note, hs.Note, ws.Note),
 			Remediation: "升级内核无线子系统、hostapd/wpa_supplicant 与无线芯片固件至官方修复版本，并补充补丁合入证明后复测。",
 		})
@@ -249,7 +247,7 @@ func AuditCVEBaseline(req AutoRequest) CVEBaselineAuditResult {
 	} else if req.VendorProof {
 		res.SuggestedStatus = "pass"
 		res.SuggestedRisk = "low"
-		res.Summary = "FragAttacks 9 个 CVE 版本基线均满足修复阈值，且已提供厂商补丁/豁免证明。"
+		res.Summary = "9 个 Wi-Fi 协议栈 CVE 版本基线均满足修复阈值，且已提供厂商补丁/豁免证明。"
 	} else {
 		res.SuggestedStatus = "pending"
 		res.SuggestedRisk = "medium"

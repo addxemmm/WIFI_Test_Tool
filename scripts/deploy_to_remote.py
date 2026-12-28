@@ -1,50 +1,67 @@
 #!/usr/bin/env python3
-"""Deploy WiFi Test Tool source to a Linux Docker host and build/start it.
+r"""Deploy WiFi Test Tool source to a Linux Docker host and build/start it.
 
-Requires paramiko (pip install paramiko). Credentials are read from options or
-environment variables; no secrets are stored in the repository.
+Requires Python 3 and paramiko (pip install -r scripts/requirements.txt).
+Credentials are read from options or environment variables; no secrets are
+stored in the repository and local .env files are never uploaded.
 
-Example:
-  WIFI_REMOTE_PASSWORD=... python scripts/deploy_to_remote.py \
-      --host 192.168.100.247 --user emba \
-      --remote-dir /home/emba/workspace/WIFI_Test_Tool --up
+Examples:
+  WIFI_REMOTE_HOST=192.0.2.10 WIFI_REMOTE_USER=ops \
+  WIFI_REMOTE_PASSWORD=... python3 scripts/deploy_to_remote.py \
+      --remote-dir /opt/wifi-test-tool --up --smoke
+
+  python3 scripts/deploy_to_remote.py --host 192.0.2.10 --user ops \
+      --key ~/.ssh/id_ed25519 --remote-dir /opt/wifi-test-tool --up --smoke
 """
 import argparse
 import io
 import os
+import posixpath
 import shlex
-import stat
 import sys
 import tarfile
 import time
 
 try:
     import paramiko
+    from paramiko.ssh_exception import AuthenticationException, PasswordRequiredException
 except ImportError:
-    print("paramiko is required: pip install paramiko", file=sys.stderr)
+    print("paramiko is required: pip install -r scripts/requirements.txt", file=sys.stderr)
     sys.exit(2)
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-EXCLUDE_DIRS = {".git", "node_modules", "dist", "bin", "data", ".deploy", "__pycache__", ".idea", ".vscode"}
+EXCLUDE_DIRS = {
+    ".git", ".github", "node_modules", "dist", "bin", "data", ".deploy",
+    "__pycache__", ".idea", ".vscode",
+}
 EXCLUDE_FILES = {".DS_Store", "Thumbs.db"}
+EXCLUDE_SUFFIXES = (".pyc", ".pyo", ".cap", ".pcap", ".pcapng", ".tar.gz", ".log")
+# Environment variables forwarded to remote docker compose (build + runtime).
+ENV_KEYS = (
+    "WIFI_GO_MIRROR", "WIFI_NODE_MIRROR", "WIFI_NPM_REGISTRY",
+    "WIFI_UBUNTU_IMAGE", "WIFI_GO_VERSION", "WIFI_NODE_VERSION",
+    "WIFI_IMAGE", "WIFI_VERSION", "WIFI_REVISION",
+    "WIFI_LISTEN", "WIFI_AP_IP", "WIFI_AP_DHCP_START", "WIFI_AP_DHCP_END",
+    "WIFI_PORTAL_PORT", "TZ",
+)
 
 
 def build_archive():
+    """Pack the project source, excluding VCS data, local env files and large artifacts."""
     buf = io.BytesIO()
     with tarfile.open(fileobj=buf, mode="w:gz") as tf:
         for base, dirs, files in os.walk(ROOT):
             dirs[:] = [d for d in sorted(dirs) if d not in EXCLUDE_DIRS and not d.startswith(".codex")]
             rel_base = os.path.relpath(base, ROOT)
-            if rel_base.startswith("web" + os.sep + "node_modules"):
+            if rel_base.startswith(os.path.join("web", "node_modules")):
                 continue
             for name in sorted(files):
-                if name in EXCLUDE_FILES or name.endswith((".pyc", ".pyo")):
+                is_env_secret = name.startswith(".env") and name != ".env.example"
+                if name in EXCLUDE_FILES or is_env_secret or name.endswith(EXCLUDE_SUFFIXES):
                     continue
                 full = os.path.join(base, name)
                 rel = os.path.relpath(full, ROOT)
-                if rel.startswith("internal" + os.sep + "webui" + os.sep + "dist" + os.sep) and name != ".gitkeep":
-                    continue
-                if name.endswith((".cap", ".pcap", ".tar.gz")):
+                if rel.startswith(os.path.join("internal", "webui", "dist", "")) and name != ".gitkeep":
                     continue
                 arc = rel.replace(os.sep, "/")
                 info = tf.gettarinfo(full, arc)
@@ -86,28 +103,59 @@ def run(ssh, command, timeout=None, echo=True):
     return code, "".join(out_chunks), "".join(err_chunks)
 
 
-def upload(ssh, local_path, remote_path):
-    sftp = ssh.open_sftp()
-    try:
-        sftp.put(local_path, remote_path, callback=lambda done, total: None)
-    finally:
-        sftp.close()
+def load_private_key(path, passphrase):
+    for cls in (paramiko.Ed25519Key, paramiko.RSAKey, paramiko.ECDSAKey):
+        try:
+            return cls.from_private_key_file(path, password=passphrase)
+        except PasswordRequiredException:
+            raise SystemExit("SSH key is encrypted; set WIFI_REMOTE_KEY_PASSPHRASE or use --password")
+        except Exception:
+            continue
+    raise SystemExit("failed to load SSH private key: %s" % path)
+
+
+def env_prefix():
+    parts = []
+    for key in ENV_KEYS:
+        value = os.environ.get(key)
+        if value:
+            parts.append("%s=%s" % (key, shlex.quote(value)))
+    return (" ".join(parts) + " ") if parts else ""
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--host", default=os.environ.get("WIFI_REMOTE_HOST", "192.168.100.247"))
-    parser.add_argument("--port", type=int, default=int(os.environ.get("WIFI_REMOTE_PORT", "22")))
-    parser.add_argument("--user", default=os.environ.get("WIFI_REMOTE_USER", "emba"))
-    parser.add_argument("--password", default=os.environ.get("WIFI_REMOTE_PASSWORD", ""))
-    parser.add_argument("--remote-dir", default="/home/emba/workspace/WIFI_Test_Tool")
-    parser.add_argument("--no-build", action="store_true")
+    parser.add_argument("--host", default=os.environ.get("WIFI_REMOTE_HOST", ""),
+                        help="remote host (or WIFI_REMOTE_HOST)")
+    parser.add_argument("--port", type=int, default=int(os.environ.get("WIFI_REMOTE_PORT", "22")),
+                        help="SSH port (default 22, or WIFI_REMOTE_PORT)")
+    parser.add_argument("--user", default=os.environ.get("WIFI_REMOTE_USER", ""),
+                        help="SSH user (or WIFI_REMOTE_USER)")
+    parser.add_argument("--password", default=os.environ.get("WIFI_REMOTE_PASSWORD", ""),
+                        help="SSH password (or WIFI_REMOTE_PASSWORD)")
+    parser.add_argument("--key", default=os.environ.get("WIFI_REMOTE_KEY", ""),
+                        help="SSH private key path (or WIFI_REMOTE_KEY); "
+                             "without --password/--key the SSH agent and default keys are tried")
+    parser.add_argument("--remote-dir", default=os.environ.get("WIFI_REMOTE_DIR", "/opt/wifi-test-tool"),
+                        help="remote deployment directory (default /opt/wifi-test-tool, or WIFI_REMOTE_DIR)")
+    parser.add_argument("--base-url", default=os.environ.get("WIFI_REMOTE_BASE_URL", "http://127.0.0.1:18080"),
+                        help="remote health/smoke base URL (default http://127.0.0.1:18080)")
+    parser.add_argument("--no-build", action="store_true", help="skip docker compose build")
     parser.add_argument("--up", action="store_true", help="docker compose up -d and wait for health")
+    parser.add_argument("--smoke", action="store_true", help="run scripts/smoke.sh after --up")
     args = parser.parse_args()
 
-    if not args.password:
-        print("missing password: pass --password or set WIFI_REMOTE_PASSWORD", file=sys.stderr)
-        sys.exit(2)
+    if not args.host:
+        parser.error("--host or WIFI_REMOTE_HOST is required")
+    if not args.user:
+        parser.error("--user or WIFI_REMOTE_USER is required")
+    if not args.remote_dir.startswith("/"):
+        parser.error("--remote-dir must be an absolute path")
+    if args.smoke and not args.up:
+        parser.error("--smoke requires --up")
+
+    remote_dir = shlex.quote(args.remote_dir)
+    base_url = args.base_url.rstrip("/")
 
     print("[*] packing source ...")
     archive = build_archive()
@@ -115,34 +163,61 @@ def main():
 
     ssh = paramiko.SSHClient()
     ssh.set_missing_host_key_policy(paramiko.AutoAddPolicy())
-    ssh.connect(args.host, port=args.port, username=args.user, password=args.password, timeout=15)
+    connect_kwargs = {
+        "hostname": args.host,
+        "port": args.port,
+        "username": args.user,
+        "timeout": 15,
+        "banner_timeout": 15,
+        "auth_timeout": 15,
+    }
+    if args.password:
+        connect_kwargs["password"] = args.password
+        connect_kwargs["look_for_keys"] = False
+        connect_kwargs["allow_agent"] = False
+    elif args.key:
+        connect_kwargs["pkey"] = load_private_key(
+            os.path.expanduser(args.key), os.environ.get("WIFI_REMOTE_KEY_PASSPHRASE") or None)
+        connect_kwargs["look_for_keys"] = False
+        connect_kwargs["allow_agent"] = False
+    else:
+        connect_kwargs["look_for_keys"] = True
+        connect_kwargs["allow_agent"] = True
+
     try:
-        code, _, _ = run(ssh, "mkdir -p '%s/.deploy'" % args.remote_dir)
+        ssh.connect(**connect_kwargs)
+    except AuthenticationException as exc:
+        raise SystemExit("SSH authentication failed: %s (provide --password/--key or configure SSH keys)" % exc)
+
+    try:
+        code, _, _ = run(ssh, "mkdir -p %s/.deploy" % remote_dir)
         if code != 0:
             raise SystemExit("failed to create remote directory")
 
         print("[*] uploading source ...")
         sftp = ssh.open_sftp()
-        sftp.putfo(io.BytesIO(archive), "%s/.deploy/source.tgz" % args.remote_dir)
-        sftp.close()
+        try:
+            sftp.putfo(io.BytesIO(archive), posixpath.join(args.remote_dir, ".deploy", "source.tgz"))
+        finally:
+            sftp.close()
 
+        compose = "docker compose -f deploy/docker/docker-compose.yml"
+        prefix = env_prefix()
         code, _, _ = run(
             ssh,
-            "set -eu; cd '%s'; rm -rf web internal cmd scripts deploy docs; "
+            "set -eu; cd %s; rm -rf web internal cmd scripts deploy docs; "
             "tar --no-same-owner --no-same-permissions -xzf .deploy/source.tgz; "
             "chmod +x deploy/docker/entrypoint.sh scripts/*.sh scripts/*.py; "
-            "echo extracted" % args.remote_dir,
+            "echo extracted" % remote_dir,
         )
         if code != 0:
             raise SystemExit("extract failed")
 
         if not args.no_build:
             print("[*] docker compose build ...")
-            env_keys = ("WIFI_GO_MIRROR", "WIFI_NODE_MIRROR", "WIFI_NPM_REGISTRY", "WIFI_UBUNTU_IMAGE", "WIFI_GO_VERSION", "WIFI_NODE_VERSION")
-            env_prefix = "".join("%s=%s " % (k, shlex.quote(os.environ[k])) for k in env_keys if os.environ.get(k))
             code, _, _ = run(
                 ssh,
-                "cd '%s' && %sdocker compose -f deploy/docker/docker-compose.yml build" % (args.remote_dir, env_prefix),
+                "cd %s && %s%s build" % (remote_dir, prefix, compose),
                 timeout=None,
             )
             if code != 0:
@@ -150,23 +225,33 @@ def main():
 
         if args.up:
             print("[*] docker compose up -d ...")
-            code, _, _ = run(ssh, "cd '%s' && docker compose -f deploy/docker/docker-compose.yml up -d" % args.remote_dir)
+            code, _, _ = run(ssh, "cd %s && %s%s up -d" % (remote_dir, prefix, compose))
             if code != 0:
                 raise SystemExit("docker compose up failed")
             print("[*] waiting for health ...")
-            deadline = time.time() + 90
+            deadline = time.time() + 120
             healthy = False
+            health_url = base_url + "/api/v1/health"
             while time.time() < deadline:
-                code, out, _ = run(ssh, "curl -fsS -m 3 http://127.0.0.1:18080/api/v1/health || true", echo=False)
+                code, out, _ = run(
+                    ssh,
+                    "curl -fsS -m 3 %s || true" % shlex.quote(health_url),
+                    echo=False,
+                )
                 if '"status":"ok"' in out:
                     healthy = True
                     print("[ok] health: " + out.strip())
                     break
                 time.sleep(2)
             if not healthy:
-                run(ssh, "docker logs --tail 60 wifi-test-tool || true")
+                run(ssh, "docker logs --tail 80 wifi-test-tool || true")
                 raise SystemExit("service did not become healthy")
-            run(ssh, "curl -fsS -m 5 http://127.0.0.1:18080/api/v1/system | head -c 600; echo")
+            run(ssh, "curl -fsS -m 5 %s | head -c 600; echo" % shlex.quote(base_url + "/api/v1/system"))
+            if args.smoke:
+                print("[*] running smoke test ...")
+                code, _, _ = run(ssh, "cd %s && bash scripts/smoke.sh %s" % (remote_dir, shlex.quote(base_url)))
+                if code != 0:
+                    raise SystemExit("smoke test failed")
     finally:
         ssh.close()
     print("[done]")

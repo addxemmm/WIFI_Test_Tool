@@ -530,7 +530,7 @@ func (s *Service) evalSBOM(req AutoRequest) (AutoResult, any, error) {
 		Details:         audit.Items,
 		Findings:        audit.Findings,
 	}
-	payload := map[string]any{"input": req, "audit": audit, "cve_catalog": FragAttacksCVEs}
+	payload := map[string]any{"input": req, "audit": audit, "cve_catalog": WiFiStackCVEs}
 	return ar, payload, nil
 }
 

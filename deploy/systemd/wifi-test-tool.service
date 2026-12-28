@@ -1,0 +1,21 @@
+[Unit]
+Description=WiFi Test Tool (Docker Compose)
+Requires=docker.service
+After=docker.service network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+# Adjust WorkingDirectory to the deployment checkout path.
+WorkingDirectory=/opt/wifi-test-tool
+EnvironmentFile=-/opt/wifi-test-tool/.env
+ExecStart=/usr/bin/docker compose -f deploy/docker/docker-compose.yml --env-file .env up -d
+ExecStop=/usr/bin/docker compose -f deploy/docker/docker-compose.yml --env-file .env down
+ExecReload=/usr/bin/docker compose -f deploy/docker/docker-compose.yml --env-file .env up -d --build
+TimeoutStartSec=0
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target

@@ -181,7 +181,7 @@ onMounted(load)
         <div class="card-head">
           <div>
             <h2>{{ L('工具链状态', 'Toolchain status') }}</h2>
-            <p>{{ L('后端直接调用容器内的工具，不再依赖外部 docker exec', 'The backend invokes in-container tools directly; no external docker exec needed') }}</p>
+            <p>{{ L('后端直接调用容器内工具，单进程提供控制台与 API', 'The backend invokes in-container tools directly from a single process') }}</p>
           </div>
           <router-link class="button secondary small" to="/system">{{ L('详细信息', 'Details') }}</router-link>
         </div>

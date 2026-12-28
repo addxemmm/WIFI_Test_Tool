@@ -1,9 +1,9 @@
 # syntax=docker/dockerfile:1
-# WiFi Test Tool — single plain Docker container with the Go backend, embedded
-# Vue console and the Wi-Fi test toolchain (aircrack-ng, mdk4, hostapd, dnsmasq,
+# WiFi Test Tool — single Docker container with the Go backend, embedded Vue
+# console and the Wi-Fi test toolchain (aircrack-ng, mdk4, hostapd, dnsmasq,
 # tcpdump, tshark, iw, usb-modeswitch).
 #
-# The container shares the host Linux kernel and never loads custom kernel
+# The container shares the host Linux kernel and does not load custom kernel
 # modules. Only ubuntu:22.04 is pulled as a base image; Node.js and Go
 # toolchains are downloaded as official tarballs inside the build stages so
 # the build works behind slow Docker Hub mirrors. Override GO_MIRROR /
@@ -40,7 +40,7 @@ RUN set -eux; \
     node --version; npm --version
 WORKDIR /src/web
 COPY web/package.json web/package-lock.json ./
-RUN npm install --no-audit --no-fund --registry="${NPM_REGISTRY}" --fetch-retries=5 --fetch-timeout=120000
+RUN npm ci --no-audit --no-fund --registry="${NPM_REGISTRY}" --fetch-retries=5 --fetch-timeout=120000
 COPY web/ ./
 RUN npm run build
 
@@ -73,21 +73,31 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
       iw wireless-tools rfkill iproute2 iptables iputils-ping net-tools \
       tcpdump tshark macchanger usbutils pciutils kmod procps psmisc \
       usb-modeswitch usb-modeswitch-data \
-      ca-certificates \
+      ca-certificates curl \
  && rm -rf /var/lib/apt/lists/*
 
 COPY --from=go-builder /out/wifi-test-tool /usr/local/bin/wifi-test-tool
 COPY deploy/wordlists/common-wifi.txt /usr/share/wifi-test-tool/wordlists/common-wifi.txt
 COPY deploy/docker/entrypoint.sh /entrypoint.sh
 RUN chmod +x /entrypoint.sh \
- && mkdir -p /data/captures /data/wordlists /run/wifi-test-tool
+ && mkdir -p /data/captures /data/wordlists /data/evidence /run/wifi-test-tool
 
 ENV WIFI_LISTEN=0.0.0.0:18080 \
+    WIFI_AP_IP=192.168.12.1 \
+    WIFI_PORTAL_PORT=80 \
     WIFI_DATA_DIR=/data \
+    WIFI_CAPTURES_DIR=/data/captures \
+    WIFI_EVIDENCE_DIR=/data/evidence \
+    WIFI_WORDLIST_DIRS=/usr/share/wifi-test-tool/wordlists:/data/wordlists \
+    WIFI_WORDLIST_UPLOAD_DIR=/data/wordlists \
     WIFI_RUN_DIR=/run/wifi-test-tool \
-    WIFI_BUILTIN_WORDLIST=/usr/share/wifi-test-tool/wordlists/common-wifi.txt
+    WIFI_BUILTIN_WORDLIST=/usr/share/wifi-test-tool/wordlists/common-wifi.txt \
+    WIFI_TOOLS_DIR=/usr/share/wifi-test-tool
 
 EXPOSE 18080
+STOPSIGNAL SIGTERM
+HEALTHCHECK --interval=15s --timeout=5s --start-period=10s --retries=5 \
+  CMD curl -fsS -m 3 http://127.0.0.1:18080/api/v1/health >/dev/null || exit 1
 ENTRYPOINT ["/entrypoint.sh"]
 
 ARG OCI_VERSION
@@ -96,4 +106,6 @@ ARG OCI_SOURCE
 LABEL org.opencontainers.image.version="${OCI_VERSION}" \
       org.opencontainers.image.revision="${OCI_REVISION}" \
       org.opencontainers.image.source="${OCI_SOURCE}" \
-      org.opencontainers.image.title="WiFi Test Tool"
+      org.opencontainers.image.title="WiFi Test Tool" \
+      org.opencontainers.image.description="All-in-one Wi-Fi security testing and compliance assessment platform" \
+      org.opencontainers.image.licenses="MIT"

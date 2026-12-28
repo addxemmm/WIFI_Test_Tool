@@ -6,7 +6,7 @@ set -e
 
 DATA_DIR="${WIFI_DATA_DIR:-/data}"
 RUN_DIR="${WIFI_RUN_DIR:-/run/wifi-test-tool}"
-mkdir -p "$RUN_DIR" "$DATA_DIR/captures" "$DATA_DIR/wordlists"
+mkdir -p "$RUN_DIR" "$DATA_DIR/captures" "$DATA_DIR/wordlists" "$DATA_DIR/evidence"
 
 rfkill unblock wifi >/dev/null 2>&1 || true
 

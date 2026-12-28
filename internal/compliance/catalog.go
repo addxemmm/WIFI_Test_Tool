@@ -317,11 +317,11 @@ func buildTemplates() []CaseTemplate {
 		{
 			ID: "WIFI_COMP_010", Name: "Wi-Fi 协议栈与芯片固件已知漏洞补丁基线审计", NameEn: "Protocol Stack & Firmware CVE Patch Baseline",
 			Standard: "GB 44495-2024 / 2.1-2.9", Modes: []string{"AP", "STA"}, RiskDefault: "high", AutoKind: "sbom",
-			Purpose:   "基于 SBOM/版本号/补丁合入记录核验 FragAttacks 家族 9 个重点 CVE（编号已勘误）及其他相关高危漏洞修复状态，不执行主动内核驱动测试。",
-			PurposeEn: "Audit the 9 FragAttacks CVEs (corrected IDs) and related stack/firmware fixes via SBOM/version/patch evidence (no active kernel-driver testing).",
+			Purpose:   "基于 SBOM/版本号/补丁合入记录核验 Wi-Fi 协议栈 9 个重点 CVE（CVE-2020-24588/24587/24586/26146/26147/26140/26143/26145/26144）及其他相关高危漏洞修复状态，不执行主动内核驱动测试。",
+			PurposeEn: "Audit the 9 Wi-Fi stack CVEs (CVE-2020-24588/24587/24586/26146/26147/26140/26143/26145/26144) and related stack/firmware fixes via SBOM/version/patch evidence (no active kernel-driver testing).",
 			Checklist: []ChecklistItem{
 				item("c010_sbom", "已获取无线子系统 SBOM（内核、mac80211/cfg80211、驱动、hostapd/wpa_supplicant、芯片与固件版本）", "Obtained wireless SBOM (kernel, mac80211/cfg80211, driver, hostapd/wpa_supplicant, chip/firmware)"),
-				item("c010_cves", "逐项核验 FragAttacks 9 个 CVE（CVE-2020-24588/24587/24586/26146/26147/26140/26143/26145/26144）修复状态", "Verified all 9 FragAttacks CVEs (corrected IDs)"),
+				item("c010_cves", "逐项核验 Wi-Fi 协议栈 9 个 CVE（CVE-2020-24588/24587/24586/26146/26147/26140/26143/26145/26144）修复状态", "Verified all 9 Wi-Fi stack CVEs"),
 				item("c010_proof", "处于受影响版本区间但声明已修复的组件，已提供补丁 Commit/原厂安全声明", "Vendor patch commit/security advisory provided for backported components"),
 				item("c010_ota", "确认 OTA 安全更新机制覆盖无线模组固件升级", "Confirmed OTA update mechanism covers Wi-Fi firmware"),
 			},

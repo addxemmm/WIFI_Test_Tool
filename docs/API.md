@@ -1,30 +1,41 @@
 # API 参考（/api/v1）
 
-基础地址：`http://<host>:18080/api/v1`。请求与响应均为 JSON（抓包下载、上传与门户页面除外）。
+基础地址：`http://<host>:18080/api/v1`。请求与响应一般为 JSON（UTF-8）；以下接口使用其他格式：
 
-错误响应统一为：
+- `POST /analysis/pcap/upload`、`POST /wordlists`（multipart）与合规证据上传：`multipart/form-data`；
+- `GET /captures/{name}`、`GET /compliance/assessments/{id}/evidence/{evID}`：文件下载；
+- `GET /compliance/assessments/{id}/report`：`text/markdown`；
+- `GET /compliance/assessments/{id}/export`：`application/zip`；
+- 钓鱼门户页面由 `WIFI_PORTAL_PORT`（默认 80）上的独立 HTTP 服务提供，不在 `/api/v1` 下。
 
-```json
-{ "code": 40001, "message": "interface: invalid network interface name" }
-```
+## 通用约定
+
+- **鉴权**：当前版本无登录鉴权，面向隔离实验室/内网；跨网访问请置于认证反向代理之后。
+- **同源保护**：所有非 GET/HEAD/OPTIONS 请求校验 `Origin` / `Sec-Fetch-Site`，跨站请求返回 403；curl 等无 `Origin` 的本地调用可通过。
+- **JSON 字段命名**：`snake_case`；时间使用 RFC 3339（带时区）。
+- **上传限制**：抓包/字典 ≤ 64 MiB，自定义密码 `words` ≤ 4 MiB，合规证据单文件 ≤ 32 MiB，合规证据字段来自 multipart 字段 `file`。
+- **缓存**：`/api/*` 响应带 `Cache-Control: no-store`。
+- **错误响应**统一为 `{ "code": <HTTP状态*100+1>, "message": "..." }`：
 
 | HTTP | 含义 |
 | --- | --- |
-| 400 | 参数校验失败（`ValidationError`） |
+| 400 | 参数校验失败（`ValidationError`）或业务前置条件不满足（如目标 BSSID 未找到、人工用例不支持自动评估） |
 | 403 | 跨站写请求被拦截 |
-| 404 | 资源/接口不存在 |
-| 409 | 资源冲突：热点占用网卡、接口 busy 等 |
+| 404 | 资源/接口/抓包/评估/证据不存在 |
+| 409 | 资源冲突：热点占用网卡、接口 busy、门户端口被占用等 |
 | 500 | 内部错误或外部工具执行失败 |
 
-所有后台任务接口返回 `202` + 任务快照：
+后台任务接口返回 `202` + 任务快照；前端通过 `/jobs/{id}/log` 轮询增量日志与最新快照：
 
 ```json
 {
-  "id": "3fa9c1d2", "kind": "deauth", "title": "DeAuth wlan0 → aa:bb:...",
+  "id": "3fa9c1d2", "kind": "deauth", "title": "DeAuth wlx... → aa:bb:...",
   "command": "", "status": "running", "started_at": "...", "elapsed_ms": 120,
-  "exit_code": 0, "result": {}
+  "exit_code": 0, "log_bytes": 0, "result": {}
 }
 ```
+
+任务终态：`succeeded`、`failed`、`canceled`、`timeout`。
 
 ## 系统
 
@@ -40,14 +51,14 @@
 ### `POST /scan`
 
 ```json
-{ "interface": "wlx30b49ec22c32" }
+{ "interface": "wlx..." }
 ```
 
 返回：
 
 ```json
 {
-  "interface": "wlx30b49ec22c32", "scanned_at": "...", "duration_ms": 4200, "count": 12,
+  "interface": "wlx...", "scanned_at": "...", "duration_ms": 4200, "count": 12,
   "networks": [{
     "ssid": "Office-AP", "bssid": "9e:40:88:1a:71:2a", "hidden": false,
     "channel": 6, "freq_mhz": 2437, "band": "2.4 GHz",
@@ -147,9 +158,9 @@
 
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
-| GET | `/captures` | `{captures:[{name,size_bytes,modified}]}` |
+| GET | `/captures` | `{captures:[{name,size_bytes,modified}]}`；包含 `.pcap/.pcapng/.cap` |
 | GET | `/captures/{name}` | 下载 pcap（支持 Range） |
-| DELETE | `/captures/{name}` | 删除 |
+| DELETE | `/captures/{name}` | 删除抓包文件 |
 
 ### 字典
 
@@ -229,14 +240,14 @@
     "versions": [{"version":"TLS 1.0","count":2,"weak":true}],
     "cipher_suites": [{"suite":"TLS_RSA_WITH_3DES_EDE_CBC_SHA","count":1,"weak":true}]
   },
-  "wireless": null,
   "findings": [{"id":"weak_tls","severity":"high","title":"...","detail":"...","recommendation":"...","compliance":["WIFI_COMP_004"]}],
   "warnings": []
 }
 ```
 
-- `findings` 可能包含 `cleartext_credentials`、`cleartext_http`、`legacy_cleartext_protocol`、`weak_tls`；抓包含 802.11 帧时会同时执行 WIDS 帧分析并写入 `wireless`（结构同 `POST /wids` 结果，无 `interface/pcap` 字段），其无线发现也会合并进顶层 `findings`。
+- `findings` 可能包含 `cleartext_credentials`、`cleartext_http`、`legacy_cleartext_protocol`、`weak_tls`；抓包含 802.11 帧时会同时执行 WIDS 帧分析并在响应中增加 `wireless` 字段（结构同 `POST /wids` 结果，省略 `interface/pcap/pcap_bytes`），其无线发现也会合并进顶层 `findings`。
 - `protocol_stats` 的 `share` 为该协议 token 出现的帧数占 `frame_count` 比例；`risk`: `pass` / `warn` / `fail`。
+- 抓包不含 802.11 帧时响应中不包含 `wireless` 字段。
 
 ## WIDS 无线入侵检测
 
@@ -335,7 +346,7 @@
 
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
-| GET | `/jobs?kind=` | 任务列表（新→旧）；kind：`deauth | handshake | crack | plaintext | dos | wids` |
+| GET | `/jobs?kind=` | 任务列表（新→旧）；`kind` 可选：`deauth`、`handshake`、`crack`、`plaintext`、`dos`、`wids`；不传返回全部 |
 | GET | `/jobs/{id}` | 任务快照 |
 | GET | `/jobs/{id}/log?offset=N` | `{offset,next_offset,chunk,status,job}` 增量日志（已去除 ANSI 转义与控制字符） |
 | DELETE | `/jobs/{id}` | 请求取消任务（进程组终止 + 清理 monitor 接口） |
