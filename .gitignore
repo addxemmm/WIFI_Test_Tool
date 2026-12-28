@@ -1,0 +1,31 @@
+# Node / frontend build output
+web/node_modules/
+web/dist/
+internal/webui/dist/*
+!internal/webui/dist/.gitkeep
+
+# Go build output
+bin/
+*.exe
+
+# Local runtime data and VM artifacts (never commit)
+data/
+deploy/vm/*.qcow2
+deploy/vm/*.raw
+deploy/vm/*.tar.gz
+deploy/vm/*.img
+*.pcap
+*.cap
+*.csv
+
+# OS / editor
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.swp
+
+# Local deployment scratch
+.deploy/
+__pycache__/
+*.pyc

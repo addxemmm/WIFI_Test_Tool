@@ -1,0 +1,15 @@
+.git
+.gitignore
+.github
+web/node_modules
+web/dist
+internal/webui/dist
+bin
+data
+deploy/vm
+*.pcap
+*.cap
+*.tar.gz
+docs
+README*.md
+CHANGELOG*.md
