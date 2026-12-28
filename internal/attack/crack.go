@@ -20,11 +20,12 @@ import (
 
 // CrackRequest configures an offline dictionary attack on a captured handshake.
 type CrackRequest struct {
-	Capture    string `json:"capture"`
-	BSSID      string `json:"bssid"`
-	Wordlist   string `json:"wordlist,omitempty"`
-	Words      string `json:"words,omitempty"`
-	TimeoutSec int    `json:"timeout_sec"`
+	Capture     string `json:"capture"`
+	BSSID       string `json:"bssid"`
+	Wordlist    string `json:"wordlist,omitempty"`
+	Words       string `json:"words,omitempty"`
+	TimeoutSec  int    `json:"timeout_sec"`
+	ExpandRules bool   `json:"expand_rules,omitempty"`
 }
 
 var wordlistNameRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
@@ -92,6 +93,26 @@ func (s *Service) StartCrack(ctx context.Context, req CrackRequest) (*job.Job, e
 			defer os.Remove(wlPath)
 			wlLabel = "custom"
 		}
+		expandedCount := 0
+		if req.ExpandRules {
+			if err := os.MkdirAll(s.cfg.RunDir, 0o755); err != nil {
+				return nil, fmt.Errorf("create run dir: %w", err)
+			}
+			expandedPath := filepath.Join(s.cfg.RunDir, fmt.Sprintf("expanded-%s.txt", j.ID()))
+			j.Logf("[*] 生成规则扩展字典（大小写/leet/数字后缀/年份/特殊后缀）...")
+			n, genErr := GenerateExpandedWordlist(wlPath, expandedPath, maxWordgenCandidates)
+			if genErr != nil {
+				return nil, genErr
+			}
+			if n == 0 {
+				return nil, fmt.Errorf("rule expansion produced no valid 8-63 character candidates")
+			}
+			defer os.Remove(expandedPath)
+			wlPath = expandedPath
+			expandedCount = n
+			wlLabel = stringOr(wlLabel, "custom") + "+rules"
+			j.Logf("[*] 规则扩展完成: %d 条候选密码", n)
+		}
 		args := []string{"-w", wlPath, "-b", bssid, capPath}
 		j.Logf("$ %s", sysop.FormatCommand("aircrack-ng", args...))
 		cmd := sysop.NewCommand(runCtx, []string{"TERM=dumb"}, "aircrack-ng", args...)
@@ -104,15 +125,17 @@ func (s *Service) StartCrack(ctx context.Context, req CrackRequest) (*job.Job, e
 		j.SetExitCode(code)
 		p := parser.snapshot()
 		result := map[string]any{
-			"capture":       req.Capture,
-			"bssid":         bssid,
-			"wordlist":      wlLabel,
-			"found":         p.found,
-			"key":           p.key,
-			"key_not_found": p.notFound,
-			"keys_tested":   p.tested,
-			"keys_total":    p.total,
-			"exit_code":     code,
+			"capture":             req.Capture,
+			"bssid":               bssid,
+			"wordlist":            wlLabel,
+			"expand_rules":        req.ExpandRules,
+			"expanded_candidates": expandedCount,
+			"found":               p.found,
+			"key":                 p.key,
+			"key_not_found":       p.notFound,
+			"keys_tested":         p.tested,
+			"keys_total":          p.total,
+			"exit_code":           code,
 		}
 		if runCtx.Err() != nil {
 			return result, runCtx.Err()
@@ -271,6 +294,13 @@ func (s *Service) ListWordlists() []Wordlist {
 		return out[i].Name < out[j].Name
 	})
 	return out
+}
+
+func stringOr(v, fallback string) string {
+	if strings.TrimSpace(v) != "" {
+		return v
+	}
+	return fallback
 }
 
 func samePath(a, b string) bool {

@@ -2,6 +2,7 @@ package attack
 
 import (
 	"context"
+	"fmt"
 	"net"
 	"regexp"
 	"sort"
@@ -15,10 +16,11 @@ import (
 
 // PortScanRequest configures a TCP connect scan of one host.
 type PortScanRequest struct {
-	Target    string `json:"target"`
-	Preset    string `json:"preset,omitempty"` // top20 | top100 | top1000 | custom
-	Ports     string `json:"ports,omitempty"`  // custom port list, e.g. "22,80,8000-8010"
-	TimeoutMs int    `json:"timeout_ms,omitempty"`
+	Target        string `json:"target"`
+	Preset        string `json:"preset,omitempty"` // top20 | top100 | top1000 | custom
+	Ports         string `json:"ports,omitempty"`  // custom port list, e.g. "22,80,8000-8010"
+	TimeoutMs     int    `json:"timeout_ms,omitempty"`
+	BaselinePorts []int  `json:"baseline_ports,omitempty"` // declared/legal open ports baseline
 }
 
 // PortResult is one open TCP port.
@@ -28,14 +30,30 @@ type PortResult struct {
 	LatencyMs int64  `json:"latency_ms"`
 }
 
+// PortFinding is one port exposure finding (high-risk service or baseline diff).
+type PortFinding struct {
+	Port           int    `json:"port,omitempty"`
+	Service        string `json:"service,omitempty"`
+	Severity       string `json:"severity"` // critical | high | medium | low
+	Title          string `json:"title"`
+	Detail         string `json:"detail"`
+	Recommendation string `json:"recommendation,omitempty"`
+}
+
 // PortScanResult is the outcome of a scan.
 type PortScanResult struct {
-	Target       string       `json:"target"`
-	Resolved     string       `json:"resolved"`
-	Preset       string       `json:"preset"`
-	ScannedPorts int          `json:"scanned_ports"`
-	OpenPorts    []PortResult `json:"open_ports"`
-	DurationMs   int64        `json:"duration_ms"`
+	Target           string        `json:"target"`
+	Resolved         string        `json:"resolved"`
+	Preset           string        `json:"preset"`
+	ScannedPorts     int           `json:"scanned_ports"`
+	OpenPorts        []PortResult  `json:"open_ports"`
+	DurationMs       int64         `json:"duration_ms"`
+	BaselineProvided bool          `json:"baseline_provided"`
+	BaselinePorts    []int         `json:"baseline_ports,omitempty"`
+	UnexpectedPorts  []PortResult  `json:"unexpected_ports"`
+	MissingBaseline  []int         `json:"missing_baseline_ports,omitempty"`
+	Findings         []PortFinding `json:"findings"`
+	Risk             string        `json:"risk"` // pass | warn | fail
 }
 
 const maxScanPorts = 2048
@@ -66,6 +84,120 @@ var serviceNames = map[int]string{
 	5985: "winrm", 6379: "redis", 7001: "weblogic", 8000: "http-alt", 8008: "http-alt",
 	8080: "http-proxy", 8081: "http-alt", 8443: "https-alt", 8888: "http-alt", 9000: "http-alt",
 	9090: "http-alt", 9200: "elasticsearch", 11211: "memcached", 27017: "mongodb",
+	5555: "adb", 7547: "tr-069", 5986: "winrm-tls", 5040: "windows-cdpsvc",
+}
+
+type highRiskPort struct {
+	Severity       string
+	Title          string
+	Detail         string
+	Recommendation string
+}
+
+// highRiskPorts highlights classic debug, management and plaintext services
+// that should not be exposed on production Wi-Fi interfaces.
+var highRiskPorts = map[int]highRiskPort{
+	21:    {"high", "FTP 明文服务", "FTP 凭据与数据均明文传输，易被嗅探与利用。", "关闭 FTP，改用 SFTP/FTPS，或限制源地址。"},
+	22:    {"medium", "SSH 管理端口", "SSH 运维/调试端口暴露在 Wi-Fi 网络，可能被爆破或利用弱凭据登录。", "仅在受控管理网开放并限制源地址，使用密钥认证，量产版本关闭调试 SSH。"},
+	23:    {"critical", "Telnet 明文管理", "Telnet 明文传输凭据，且常为量产遗留调试接口。", "立即关闭 Telnet 服务与端口。"},
+	135:   {"medium", "Microsoft RPC", "Windows/RPC 服务暴露可扩大横向攻击面。", "通过防火墙限制来源，关闭非必要 RPC 服务。"},
+	139:   {"medium", "NetBIOS Session", "NetBIOS 会话服务暴露可泄露主机与共享信息。", "关闭 NetBIOS over TCP/IP。"},
+	445:   {"high", "SMB 文件共享", "SMB 暴露可能导致未授权文件访问或漏洞利用（如 EternalBlue）。", "关闭 SMB 或限制访问来源。"},
+	1433:  {"high", "Microsoft SQL Server", "数据库端口不应暴露在 Wi-Fi 接入网段。", "限制数据库仅监听内部接口或通过受控网关访问。"},
+	1521:  {"high", "Oracle Database", "数据库端口暴露扩大核心数据面攻击面。", "限制监听地址并配置防火墙白名单。"},
+	2375:  {"high", "Docker Engine API (明文)", "未认证 Docker API 可导致容器/宿主机接管。", "关闭 TCP Docker API，改用本地 Unix Socket 或 TLS+认证。"},
+	3306:  {"high", "MySQL", "数据库端口暴露在 Wi-Fi 接入网段。", "限制数据库访问来源，使用强口令并关闭远程 root。"},
+	3389:  {"high", "RDP 远程桌面", "RDP 暴露在 Wi-Fi 网段易受暴力破解/漏洞利用。", "关闭 RDP 或通过 VPN/跳板机访问并启用 NLA。"},
+	5432:  {"high", "PostgreSQL", "数据库端口不应暴露在 Wi-Fi 接入网段。", "限制监听地址与 pg_hba 来源。"},
+	5555:  {"critical", "Android ADB 调试端口", "ADB 5555 在未授权情况下可执行命令/安装应用，量产设备必须关闭。", "在量产固件中关闭 ADB 网络调试，移除调试接口。"},
+	5900:  {"high", "VNC 远程桌面", "VNC 常使用弱口令且明文/弱加密，暴露风险高。", "关闭 VNC 或限制到受控管理网并启用强认证。"},
+	5985:  {"high", "WinRM HTTP", "WinRM 明文管理接口暴露，可能被用于远程执行。", "关闭 WinRM 或改用 HTTPS + 受限来源。"},
+	5986:  {"high", "WinRM HTTPS", "WinRM 管理接口暴露，可能被用于远程执行。", "限制管理来源，使用强认证。"},
+	6379:  {"high", "Redis", "未认证 Redis 可导致配置写入/命令执行。", "绑定本地或受控网段，启用认证并禁用危险命令。"},
+	7547:  {"high", "TR-069 管理接口", "TR-069 (CWMP) 服务暴露存在已知被利用案例，量产设备风险高。", "关闭公网/无线侧 TR-069 访问或限制 ACS 来源。"},
+	9200:  {"high", "Elasticsearch", "Elasticsearch HTTP 接口常无认证，易泄露/篡改数据。", "启用认证与 TLS 并限制来源。"},
+	11211: {"high", "Memcached", "Memcached 未认证可导致数据泄露与放大攻击。", "绑定本地接口或启用 SASL 认证。"},
+	27017: {"high", "MongoDB", "MongoDB 监听暴露可能被未授权访问。", "启用认证与访问控制，限制监听地址。"},
+}
+
+// EvaluatePortScan applies high-risk classification and optional baseline diff.
+func EvaluatePortScan(result PortScanResult, baseline []int) PortScanResult {
+	result.Findings = []PortFinding{}
+	result.UnexpectedPorts = []PortResult{}
+	result.MissingBaseline = []int{}
+	result.BaselineProvided = len(baseline) > 0
+	baseSet := map[int]bool{}
+	if len(baseline) > 0 {
+		seen := map[int]bool{}
+		for _, p := range baseline {
+			if p >= 1 && p <= 65535 && !seen[p] {
+				seen[p] = true
+				baseSet[p] = true
+				result.BaselinePorts = append(result.BaselinePorts, p)
+			}
+		}
+		sort.Ints(result.BaselinePorts)
+		if len(result.BaselinePorts) == 0 {
+			result.BaselineProvided = false
+			baseSet = map[int]bool{}
+		}
+	}
+	openSet := map[int]bool{}
+	highByPort := map[int]bool{}
+	for _, op := range result.OpenPorts {
+		openSet[op.Port] = true
+		if hr, risky := highRiskPorts[op.Port]; risky {
+			svc := op.Service
+			if svc == "" {
+				svc = ServiceName(op.Port)
+			}
+			result.Findings = append(result.Findings, PortFinding{
+				Port: op.Port, Service: svc, Severity: hr.Severity,
+				Title:  fmt.Sprintf("开放高风险端口 %d (%s)", op.Port, svc),
+				Detail: hr.Detail, Recommendation: hr.Recommendation,
+			})
+			if hr.Severity == "high" || hr.Severity == "critical" {
+				highByPort[op.Port] = true
+			}
+		}
+		if result.BaselineProvided && !baseSet[op.Port] {
+			result.UnexpectedPorts = append(result.UnexpectedPorts, op)
+		}
+	}
+	if result.BaselineProvided {
+		for _, p := range result.BaselinePorts {
+			if !openSet[p] {
+				result.MissingBaseline = append(result.MissingBaseline, p)
+			}
+		}
+		for _, op := range result.UnexpectedPorts {
+			sev := "medium"
+			if highByPort[op.Port] {
+				sev = "high"
+			}
+			result.Findings = append(result.Findings, PortFinding{
+				Port: op.Port, Service: op.Service, Severity: sev,
+				Title:          fmt.Sprintf("清单外开放端口 %d (%s)", op.Port, op.Service),
+				Detail:         "该端口不在供应商声明的合法开放端口基线中，属于非预期暴露面。",
+				Recommendation: "确认业务必要性并关闭非必要端口；如属合法业务请更新端口基线清单后复测。",
+			})
+		}
+	}
+	result.Risk = "pass"
+	for _, f := range result.Findings {
+		switch f.Severity {
+		case "critical", "high":
+			result.Risk = "fail"
+		case "medium":
+			if result.Risk == "pass" {
+				result.Risk = "warn"
+			}
+		}
+	}
+	if result.Risk == "pass" && len(result.Findings) > 0 {
+		result.Risk = "warn"
+	}
+	return result
 }
 
 // ServiceName returns a well-known service label for a TCP port.
@@ -148,6 +280,14 @@ func (s *Service) PortScan(ctx context.Context, req PortScanRequest) (PortScanRe
 	result := PortScanResult{Target: strings.TrimSpace(req.Target), OpenPorts: []PortResult{}}
 	if result.Target == "" || !targetRe.MatchString(result.Target) {
 		return result, &wifi.ValidationError{Field: "target", Message: "invalid target IP or hostname"}
+	}
+	if len(req.BaselinePorts) > maxScanPorts {
+		return result, &wifi.ValidationError{Field: "baseline_ports", Message: "too many baseline ports (max 2048)"}
+	}
+	for _, p := range req.BaselinePorts {
+		if p < 1 || p > 65535 {
+			return result, &wifi.ValidationError{Field: "baseline_ports", Message: fmt.Sprintf("invalid baseline port %d", p)}
+		}
 	}
 	ports, err := PortsForPreset(req.Preset, req.Ports)
 	if err != nil {
@@ -235,5 +375,6 @@ func (s *Service) PortScan(ctx context.Context, req PortScanRequest) (PortScanRe
 	sort.Slice(result.OpenPorts, func(i, j int) bool { return result.OpenPorts[i].Port < result.OpenPorts[j].Port })
 	result.ScannedPorts = len(ports)
 	result.DurationMs = time.Since(start).Milliseconds()
+	result = EvaluatePortScan(result, req.BaselinePorts)
 	return result, nil
 }

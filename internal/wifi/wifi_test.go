@@ -120,6 +120,9 @@ func TestParseIWScan(t *testing.T) {
 	if !office.WPS || office.Generation != "Wi-Fi 4 (HT)" {
 		t.Fatalf("wps=%v gen=%s", office.WPS, office.Generation)
 	}
+	if office.WPSInfo == nil || office.WPSInfo.Version != "1.0" || office.WPSInfo.State != "Configured" {
+		t.Fatalf("WPS info wrong: %+v", office.WPSInfo)
+	}
 	if office.Security.Level != "warn" {
 		t.Fatalf("office security level = %s, want warn (WPS/PMF)", office.Security.Level)
 	}
@@ -134,7 +137,7 @@ func TestParseIWScan(t *testing.T) {
 	if hidden.RSN == nil || hidden.RSN.MFP != "required" {
 		t.Fatalf("MFP parse wrong: %+v", hidden.RSN)
 	}
-	if hidden.Security.Level != "pass" || hidden.Security.Protocol != "WPA3-SAE" {
+	if hidden.Security.Level != "warn" || hidden.Security.Protocol != "WPA2/WPA3 (PSK+SAE)" {
 		t.Fatalf("hidden security = %s / %s", hidden.Security.Level, hidden.Security.Protocol)
 	}
 
@@ -211,8 +214,8 @@ func TestEvaluateNetworkRules(t *testing.T) {
 		{
 			name:     "wpa3 transitional",
 			network:  Network{SSID: "a", Privacy: true, RSN: &RSNInfo{Present: true, GroupCipher: "CCMP", PairwiseCiphers: []string{"CCMP"}, AuthSuites: []string{"PSK", "SAE"}, MFP: "required"}},
-			level:    "pass",
-			protocol: "WPA3-SAE",
+			level:    "warn",
+			protocol: "WPA2/WPA3 (PSK+SAE)",
 		},
 		{
 			name:     "enterprise",
@@ -237,6 +240,51 @@ func TestEvaluateNetworkRules(t *testing.T) {
 				t.Fatal("failing/warning assessment must include findings")
 			}
 		})
+	}
+}
+
+func TestEvaluateScanFindings(t *testing.T) {
+	networks := []Network{
+		{SSID: "Office-AP", BSSID: "10:00:00:00:00:01", Channel: 6, Privacy: true, WPS: true, WPSInfo: &WPSInfo{State: "Configured"}, RSN: &RSNInfo{Present: true, GroupCipher: "CCMP", PairwiseCiphers: []string{"CCMP"}, AuthSuites: []string{"PSK"}, MFP: "capable"}},
+		{SSID: "Office-AP", BSSID: "10:00:00:00:00:02", Channel: 6, RSN: nil},
+		{SSID: "LegacyWEP", BSSID: "10:00:00:00:00:03", Channel: 1, Privacy: true},
+		{SSID: "TP-LINK_1234", BSSID: "20:00:00:00:00:04", Channel: 11, Privacy: true, RSN: &RSNInfo{Present: true, GroupCipher: "CCMP", PairwiseCiphers: []string{"CCMP"}, AuthSuites: []string{"PSK", "SAE"}, MFP: "required"}},
+		{SSID: "DupNet", BSSID: "30:00:00:00:00:05", Channel: 3, Privacy: true, RSN: &RSNInfo{Present: true, GroupCipher: "CCMP", PairwiseCiphers: []string{"CCMP"}, AuthSuites: []string{"PSK"}, MFP: "required"}},
+		{SSID: "DupNet", BSSID: "40:00:00:00:00:06", Channel: 3, Privacy: true, RSN: &RSNInfo{Present: true, GroupCipher: "CCMP", PairwiseCiphers: []string{"CCMP"}, AuthSuites: []string{"PSK"}, MFP: "required"}},
+		{SSID: "", BSSID: "50:00:00:00:00:07", Channel: 44, Privacy: true, RSN: &RSNInfo{Present: true, AuthSuites: []string{"SAE"}, MFP: "required"}},
+	}
+	for i := range networks {
+		networks[i].Hidden = networks[i].SSID == ""
+		networks[i].Security = EvaluateNetwork(networks[i])
+	}
+	findings := EvaluateScan(networks)
+	byID := map[string]ScanFinding{}
+	for _, f := range findings {
+		byID[f.ID] = f
+	}
+	if f, ok := byID["ssid_security_mismatch"]; !ok || f.Severity != "high" || len(f.Evidence) == 0 {
+		t.Fatalf("mismatch finding wrong: %+v", f)
+	}
+	if _, ok := byID["deprecated_security"]; !ok {
+		t.Fatal("missing deprecated_security finding")
+	}
+	if _, ok := byID["wps_exposed"]; !ok {
+		t.Fatal("missing wps_exposed finding")
+	}
+	if _, ok := byID["wpa3_transition"]; !ok {
+		t.Fatal("missing wpa3_transition finding")
+	}
+	if _, ok := byID["evil_twin_suspect"]; !ok {
+		t.Fatal("missing evil_twin_suspect finding")
+	}
+	if _, ok := byID["vendor_default_ssid"]; !ok {
+		t.Fatal("missing vendor_default_ssid finding")
+	}
+	if _, ok := byID["pmf_not_required"]; !ok {
+		t.Fatal("missing pmf_not_required finding")
+	}
+	if _, ok := byID["hidden_ssid_present"]; !ok {
+		t.Fatal("missing hidden_ssid_present finding")
 	}
 }
 

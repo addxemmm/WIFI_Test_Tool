@@ -118,7 +118,7 @@ func (s *Service) runPlaintext(runCtx context.Context, j *job.Job, req Plaintext
 	}
 	j.Logf("[*] capture complete: %s (%d bytes), analyzing with tshark...", name, info.Size())
 
-	reqs, creds, protos, warnings, truncated := s.analyzePcap(runCtx, j, pcapPath)
+	reqs, creds, protos, warnings, truncated := s.analyzePcapData(runCtx, pcapPath)
 	risk := "pass"
 	if len(reqs) > 0 || len(creds) > 0 || len(protos) > 0 {
 		risk = "fail"
@@ -146,7 +146,7 @@ func (s *Service) runPlaintext(runCtx context.Context, j *job.Job, req Plaintext
 	}, nil
 }
 
-func (s *Service) analyzePcap(ctx context.Context, j *job.Job, pcapPath string) ([]HTTPRequest, []CleartextCredential, []ProtocolCount, []string, bool) {
+func (s *Service) analyzePcapData(ctx context.Context, pcapPath string) ([]HTTPRequest, []CleartextCredential, []ProtocolCount, []string, bool) {
 	reqs := []HTTPRequest{}
 	creds := []CleartextCredential{}
 	protos := []ProtocolCount{}

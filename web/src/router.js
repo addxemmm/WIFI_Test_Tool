@@ -8,6 +8,9 @@ import CrackView from './views/CrackView.vue'
 import PlaintextView from './views/PlaintextView.vue'
 import PortScanView from './views/PortScanView.vue'
 import DosView from './views/DosView.vue'
+import WidsView from './views/WidsView.vue'
+import PcapView from './views/PcapView.vue'
+import ComplianceView from './views/ComplianceView.vue'
 import JobsView from './views/JobsView.vue'
 import SystemView from './views/SystemView.vue'
 
@@ -73,6 +76,27 @@ export const routes = [
     meta: {
       title: ['Wi-Fi DoS 测试', 'DoS Toolkit'], group: ['安全验证', 'Validation'], nav: true,
       icon: 'M3 12h4l3-8 4 16 3-8h4',
+    },
+  },
+  {
+    path: '/wids', name: 'wids', component: WidsView,
+    meta: {
+      title: ['无线入侵检测 (WIDS)', 'Wireless IDS'], group: ['安全验证', 'Validation'], nav: true,
+      icon: 'M3 12h4l2-6 4 12 2-6h6',
+    },
+  },
+  {
+    path: '/pcap', name: 'pcap', component: PcapView,
+    meta: {
+      title: ['PCAP 流量分析', 'PCAP Traffic Analysis'], group: ['安全验证', 'Validation'], nav: true,
+      icon: 'M4 5h16v14H4zM7 9h10M7 13h6M7 17h9',
+    },
+  },
+  {
+    path: '/compliance', name: 'compliance', component: ComplianceView,
+    meta: {
+      title: ['安全合规评估', 'Compliance Assessment'], group: ['平台', 'Platform'], nav: true,
+      icon: 'M7 3h10l2 2v16H5V5l2-2ZM9 9h6M9 13h6M9 17h4',
     },
   },
   {

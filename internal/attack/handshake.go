@@ -346,7 +346,7 @@ func (s *Service) ListCaptures() ([]CaptureFile, error) {
 			continue
 		}
 		ext := strings.ToLower(filepath.Ext(e.Name()))
-		if ext != ".cap" && ext != ".pcap" {
+		if ext != ".cap" && ext != ".pcap" && ext != ".pcapng" {
 			continue
 		}
 		info, err := e.Info()
@@ -365,8 +365,8 @@ func (s *Service) CapturePath(name string) (string, error) {
 		return "", &wifi.ValidationError{Field: "capture", Message: "invalid capture file name"}
 	}
 	ext := strings.ToLower(filepath.Ext(name))
-	if ext != ".cap" && ext != ".pcap" {
-		return "", &wifi.ValidationError{Field: "capture", Message: "capture must be a .cap or .pcap file"}
+	if ext != ".cap" && ext != ".pcap" && ext != ".pcapng" {
+		return "", &wifi.ValidationError{Field: "capture", Message: "capture must be a .cap, .pcap or .pcapng file"}
 	}
 	path := filepath.Join(s.cfg.CapturesDir, name)
 	info, err := os.Stat(path)

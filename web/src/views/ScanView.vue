@@ -83,6 +83,12 @@ function levelClass(level) {
 function severityLabel(sev) {
   return ({ critical: L('严重', 'Critical'), high: L('高危', 'High'), medium: L('中危', 'Medium'), low: L('低危', 'Low'), info: L('提示', 'Info') })[sev] || sev
 }
+function sevClass(sev) {
+  if (sev === 'critical' || sev === 'high') return 'danger'
+  if (sev === 'medium') return 'warning'
+  if (sev === 'low' || sev === 'info') return 'info'
+  return 'neutral'
+}
 function openDeauth(net) {
   router.push({ path: '/deauth', query: { iface: iface.value, bssid: net.bssid, ssid: net.ssid, channel: String(net.channel) } })
 }
@@ -147,6 +153,30 @@ onMounted(loadInterfaces)
         <div class="card metric" style="min-height: 96px">
           <p class="metric-label">WPA3</p>
           <span class="metric-value success-text" style="font-size: 24px">{{ stats.wpa3 }}</span>
+        </div>
+      </div>
+
+      <div v-if="result.findings && result.findings.length" class="card card-pad mb">
+        <div class="card-head">
+          <div>
+            <h2>{{ L('扫描级风险发现', 'Scan-level findings') }}</h2>
+            <p>{{ L('基于本次全部热点综合分析的仿冒/弱配置/WPS/PMF/默认 SSID 等风险，并映射到合规用例', 'Cross-AP risks (evil twin, weak config, WPS, PMF, default SSID) mapped to compliance cases') }}</p>
+          </div>
+          <span class="badge warning">{{ result.findings.length }} {{ L('项', 'items') }}</span>
+        </div>
+        <div v-for="f in result.findings" :key="f.id" class="finding" :class="f.severity">
+          <div class="finding-head">
+            <strong>{{ f.title }}</strong>
+            <span class="badge" :class="sevClass(f.severity)">{{ severityLabel(f.severity) }}</span>
+          </div>
+          <p>{{ f.detail }}</p>
+          <p v-if="f.recommendation" class="rec">{{ L('建议：', 'Fix: ') }}{{ f.recommendation }}</p>
+          <div v-if="f.evidence && f.evidence.length" class="evidence-chips">
+            <span v-for="(ev, idx) in f.evidence" :key="idx" class="chip mono">{{ ev }}</span>
+          </div>
+          <div v-if="f.compliance && f.compliance.length" class="tag-row">
+            <span v-for="c in f.compliance" :key="c" class="tag">{{ c }}</span>
+          </div>
         </div>
       </div>
 
@@ -256,6 +286,11 @@ onMounted(loadInterfaces)
               <div class="kv-row"><dt>{{ L('802.11 能力', 'Generation') }}</dt><dd>{{ selected.generation || '—' }}</dd></div>
               <div class="kv-row"><dt>{{ L('能力字段', 'Capability') }}</dt><dd class="mono">{{ selected.capability || '—' }}</dd></div>
               <div class="kv-row"><dt>WPS</dt><dd>{{ selected.wps ? L('已启用', 'Enabled') : L('未发现', 'Not advertised') }}</dd></div>
+              <template v-if="selected.wps_info">
+                <div v-if="selected.wps_info.state" class="kv-row"><dt>WPS {{ L('状态', 'State') }}</dt><dd>{{ selected.wps_info.state }}<template v-if="selected.wps_info.locked"> · {{ L('AP 设置已锁定', 'AP setup locked') }}</template></dd></div>
+                <div v-if="selected.wps_info.manufacturer || selected.wps_info.model_name" class="kv-row"><dt>WPS {{ L('设备', 'Device') }}</dt><dd>{{ selected.wps_info.manufacturer }} {{ selected.wps_info.model_name }} {{ selected.wps_info.model_number }}</dd></div>
+                <div v-if="selected.wps_info.config_methods" class="kv-row"><dt>WPS Config Methods</dt><dd class="mono">{{ selected.wps_info.config_methods }}</dd></div>
+              </template>
             </dl>
           </div>
 

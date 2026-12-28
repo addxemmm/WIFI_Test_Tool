@@ -6,7 +6,7 @@ import { toast, toastError } from '../toast.js'
 import JobTerminal from '../components/JobTerminal.vue'
 
 const jobs = ref([])
-const kinds = ['', 'deauth', 'handshake', 'crack', 'plaintext', 'dos']
+const kinds = ['', 'deauth', 'handshake', 'crack', 'plaintext', 'dos', 'wids']
 const kind = ref('')
 const loading = ref(true)
 const selectedId = ref('')
@@ -19,6 +19,7 @@ const kindLabels = {
   crack: ['密码破解', 'Password crack'],
   plaintext: ['明文检测', 'Plaintext detection'],
   dos: ['DoS 测试', 'DoS test'],
+  wids: ['无线入侵检测', 'WIDS'],
 }
 
 function kindLabel(k) {
@@ -105,7 +106,7 @@ onUnmounted(() => clearInterval(pollTimer))
       <div>
         <p class="eyebrow">In-memory Job Manager</p>
         <h1>{{ L('任务中心', 'Job Center') }}</h1>
-        <p>{{ L('所有后台测试任务（DeAuth、抓包、破解、明文检测、DoS）都保存在后端内存中；容器重启后任务历史清空，任务产生的抓包文件保留在 /data/captures。', 'All background jobs (deauth, capture, crack, plaintext, DoS) live in backend memory. Restarting the container clears history; capture files remain in /data/captures.') }}</p>
+        <p>{{ L('所有后台测试任务（DeAuth、抓包、破解、明文检测、DoS、WIDS）都保存在后端内存中；容器重启后任务历史清空，任务产生的抓包文件保留在 /data/captures。', 'All background jobs (deauth, capture, crack, plaintext, DoS, WIDS) live in backend memory. Restarting the container clears history; capture files remain in /data/captures.') }}</p>
       </div>
       <div class="page-actions">
         <button class="button secondary" type="button" @click="load">{{ L('刷新', 'Refresh') }}</button>

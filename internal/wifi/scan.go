@@ -22,6 +22,31 @@ type RSNInfo struct {
 	MFP             string   `json:"mfp,omitempty"` // required | capable
 }
 
+// WPSInfo captures decoded WSC information elements printed by iw scan.
+type WPSInfo struct {
+	Version           string `json:"version,omitempty"`
+	State             string `json:"state,omitempty"`
+	Locked            bool   `json:"locked"`
+	SelectedRegistrar bool   `json:"selected_registrar,omitempty"`
+	ConfigMethods     string `json:"config_methods,omitempty"`
+	DeviceName        string `json:"device_name,omitempty"`
+	Manufacturer      string `json:"manufacturer,omitempty"`
+	ModelName         string `json:"model_name,omitempty"`
+	ModelNumber       string `json:"model_number,omitempty"`
+}
+
+// ScanFinding is a scan-wide observation (rogue AP, deprecated security,
+// exposed WPS, missing PMF, etc.) tied to compliance requirements.
+type ScanFinding struct {
+	ID             string   `json:"id"`
+	Severity       string   `json:"severity"` // critical | high | medium | low | info
+	Title          string   `json:"title"`
+	Detail         string   `json:"detail"`
+	Recommendation string   `json:"recommendation,omitempty"`
+	Evidence       []string `json:"evidence,omitempty"`
+	Compliance     []string `json:"compliance,omitempty"`
+}
+
 // Network is one discovered BSS.
 type Network struct {
 	SSID          string             `json:"ssid"`
@@ -37,17 +62,19 @@ type Network struct {
 	RSN           *RSNInfo           `json:"rsn,omitempty"`
 	WPA           *RSNInfo           `json:"wpa,omitempty"`
 	WPS           bool               `json:"wps"`
+	WPSInfo       *WPSInfo           `json:"wps_info,omitempty"`
 	Generation    string             `json:"generation,omitempty"`
 	Security      SecurityAssessment `json:"security"`
 }
 
 // ScanResult is the response of a Wi-Fi scan.
 type ScanResult struct {
-	Interface  string    `json:"interface"`
-	ScannedAt  time.Time `json:"scanned_at"`
-	DurationMs int64     `json:"duration_ms"`
-	Count      int       `json:"count"`
-	Networks   []Network `json:"networks"`
+	Interface  string        `json:"interface"`
+	ScannedAt  time.Time     `json:"scanned_at"`
+	DurationMs int64         `json:"duration_ms"`
+	Count      int           `json:"count"`
+	Networks   []Network     `json:"networks"`
+	Findings   []ScanFinding `json:"findings"`
 }
 
 var bssLineRe = regexp.MustCompile(`^BSS ([0-9a-fA-F:]{17})`)
@@ -57,6 +84,7 @@ func ParseIWScan(output string) []Network {
 	var nets []Network
 	var cur *Network
 	var rsn, wpa *RSNInfo
+	var wps *WPSInfo
 	section := ""
 	ht, vht, he := false, false, false
 
@@ -74,6 +102,10 @@ func ParseIWScan(output string) []Network {
 		cur.SignalPercent = SignalPercent(cur.SignalDBm)
 		cur.RSN = rsn
 		cur.WPA = wpa
+		cur.WPSInfo = wps
+		if wps != nil {
+			cur.WPS = true
+		}
 		switch {
 		case he:
 			cur.Generation = "Wi-Fi 6 (HE)"
@@ -86,7 +118,7 @@ func ParseIWScan(output string) []Network {
 		}
 		cur.Security = EvaluateNetwork(*cur)
 		nets = append(nets, *cur)
-		cur, rsn, wpa, section = nil, nil, nil, ""
+		cur, rsn, wpa, wps, section = nil, nil, nil, nil, ""
 		ht, vht, he = false, false, false
 	}
 
@@ -143,6 +175,8 @@ func ParseIWScan(output string) []Network {
 			parseRSNLine(wpa, strings.TrimSpace(strings.TrimPrefix(trimmed, "WPA:")))
 		case strings.HasPrefix(trimmed, "WPS:"):
 			cur.WPS = true
+			wps = &WPSInfo{}
+			parseWPSLine(wps, strings.TrimSpace(strings.TrimPrefix(trimmed, "WPS:")))
 			section = "WPS"
 		case strings.HasPrefix(trimmed, "HT capabilities") || strings.HasPrefix(trimmed, "HT Operation"):
 			ht = true
@@ -165,6 +199,11 @@ func ParseIWScan(output string) []Network {
 					wpa = &RSNInfo{Present: true}
 				}
 				parseRSNLine(wpa, trimmed)
+			case "WPS":
+				if wps == nil {
+					wps = &WPSInfo{}
+				}
+				parseWPSLine(wps, trimmed)
 			}
 		default:
 			// Non-"*" field lines end multi-line IE sections. Continuation
@@ -196,6 +235,57 @@ func ParseIWScan(output string) []Network {
 		return out[i].SSID < out[j].SSID
 	})
 	return out
+}
+
+func parseWPSLine(info *WPSInfo, text string) {
+	if info == nil {
+		return
+	}
+	text = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(text), "*"))
+	key, value, ok := strings.Cut(text, ":")
+	if !ok {
+		return
+	}
+	key = strings.TrimSpace(key)
+	value = strings.TrimSpace(value)
+	switch key {
+	case "Version":
+		info.Version = value
+	case "Wi-Fi Protected Setup State":
+		info.State = normalizeWPSState(value)
+	case "AP Setup Locked":
+		info.Locked = wpsBool(value)
+	case "Selected Registrar":
+		info.SelectedRegistrar = wpsBool(value)
+	case "Config Methods":
+		info.ConfigMethods = value
+	case "Device Name":
+		info.DeviceName = value
+	case "Manufacturer":
+		info.Manufacturer = value
+	case "Model":
+		info.ModelName = value
+	case "Model Number":
+		info.ModelNumber = value
+	}
+}
+
+func normalizeWPSState(v string) string {
+	if i := strings.Index(v, "("); i >= 0 {
+		if j := strings.LastIndex(v, ")"); j > i {
+			return strings.TrimSpace(v[i+1 : j])
+		}
+	}
+	return strings.TrimSpace(v)
+}
+
+func wpsBool(v string) bool {
+	switch strings.ToLower(strings.TrimSpace(v)) {
+	case "1", "true", "yes", "configured":
+		return true
+	default:
+		return false
+	}
 }
 
 func parseRSNLine(info *RSNInfo, text string) {
@@ -308,11 +398,16 @@ func Scan(ctx context.Context, runner sysop.Runner, probe Probe, iface string) (
 		return ScanResult{}, fmt.Errorf("iw scan failed: %s", msg)
 	}
 	networks := ParseIWScan(res.Stdout)
+	findings := EvaluateScan(networks)
+	if findings == nil {
+		findings = []ScanFinding{}
+	}
 	return ScanResult{
 		Interface:  iface,
 		ScannedAt:  time.Now(),
 		DurationMs: duration.Milliseconds(),
 		Count:      len(networks),
 		Networks:   networks,
+		Findings:   findings,
 	}, nil
 }

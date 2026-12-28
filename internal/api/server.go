@@ -9,11 +9,13 @@ import (
 	"log"
 	"net/http"
 	"net/url"
+	"os"
 	"runtime/debug"
 	"strings"
 	"time"
 
 	"github.com/addxemmm/wifi-test-tool/internal/attack"
+	"github.com/addxemmm/wifi-test-tool/internal/compliance"
 	"github.com/addxemmm/wifi-test-tool/internal/config"
 	"github.com/addxemmm/wifi-test-tool/internal/job"
 	"github.com/addxemmm/wifi-test-tool/internal/sysop"
@@ -25,26 +27,27 @@ const apiPrefix = "/api/v1"
 
 // Server aggregates all subsystems behind one HTTP handler.
 type Server struct {
-	cfg     config.Config
-	version string
-	jobs    *job.Manager
-	ap      *wifi.APManager
-	portal  *wifi.PortalManager
-	attack  *attack.Service
-	sys     *system.Service
-	runner  sysop.Runner
-	probe   wifi.Probe
+	cfg        config.Config
+	version    string
+	jobs       *job.Manager
+	ap         *wifi.APManager
+	portal     *wifi.PortalManager
+	attack     *attack.Service
+	compliance *compliance.Service
+	sys        *system.Service
+	runner     sysop.Runner
+	probe      wifi.Probe
 }
 
 // New constructs the API server.
 func New(cfg config.Config, version string, jobs *job.Manager, ap *wifi.APManager, portal *wifi.PortalManager,
-	atk *attack.Service, sys *system.Service, runner sysop.Runner) *Server {
+	atk *attack.Service, comp *compliance.Service, sys *system.Service, runner sysop.Runner) *Server {
 	if runner == nil {
 		runner = sysop.ExecRunner{}
 	}
 	return &Server{
 		cfg: cfg, version: version, jobs: jobs, ap: ap, portal: portal,
-		attack: atk, sys: sys, runner: runner,
+		attack: atk, compliance: comp, sys: sys, runner: runner,
 		probe: wifi.Probe{Runner: runner},
 	}
 }
@@ -85,9 +88,26 @@ func (s *Server) routes(mux *http.ServeMux) {
 	mux.HandleFunc("POST "+apiPrefix+"/crack", s.handleCrack)
 	mux.HandleFunc("POST "+apiPrefix+"/plaintext", s.handlePlaintext)
 	mux.HandleFunc("POST "+apiPrefix+"/portscan", s.handlePortscan)
+	mux.HandleFunc("POST "+apiPrefix+"/analysis/pcap", s.handlePcapAnalyze)
+	mux.HandleFunc("POST "+apiPrefix+"/analysis/pcap/upload", s.handlePcapUpload)
+	mux.HandleFunc("POST "+apiPrefix+"/wids", s.handleWIDS)
 
 	mux.HandleFunc("GET "+apiPrefix+"/dos/modes", s.handleDoSModes)
 	mux.HandleFunc("POST "+apiPrefix+"/dos", s.handleDoS)
+
+	mux.HandleFunc("GET "+apiPrefix+"/compliance/templates", s.handleComplianceTemplates)
+	mux.HandleFunc("GET "+apiPrefix+"/compliance/assessments", s.handleComplianceList)
+	mux.HandleFunc("POST "+apiPrefix+"/compliance/assessments", s.handleComplianceCreate)
+	mux.HandleFunc("GET "+apiPrefix+"/compliance/assessments/{id}", s.handleComplianceGet)
+	mux.HandleFunc("PUT "+apiPrefix+"/compliance/assessments/{id}", s.handleComplianceUpdate)
+	mux.HandleFunc("DELETE "+apiPrefix+"/compliance/assessments/{id}", s.handleComplianceDelete)
+	mux.HandleFunc("PUT "+apiPrefix+"/compliance/assessments/{id}/cases/{caseID}", s.handleComplianceUpdateCase)
+	mux.HandleFunc("POST "+apiPrefix+"/compliance/assessments/{id}/auto/{caseID}", s.handleComplianceAuto)
+	mux.HandleFunc("POST "+apiPrefix+"/compliance/assessments/{id}/evidence", s.handleComplianceEvidenceUpload)
+	mux.HandleFunc("GET "+apiPrefix+"/compliance/assessments/{id}/evidence/{evID}", s.handleComplianceEvidenceDownload)
+	mux.HandleFunc("DELETE "+apiPrefix+"/compliance/assessments/{id}/evidence/{evID}", s.handleComplianceEvidenceDelete)
+	mux.HandleFunc("GET "+apiPrefix+"/compliance/assessments/{id}/report", s.handleComplianceReport)
+	mux.HandleFunc("GET "+apiPrefix+"/compliance/assessments/{id}/export", s.handleComplianceExport)
 
 	mux.HandleFunc("GET "+apiPrefix+"/jobs", s.handleJobs)
 	mux.HandleFunc("GET "+apiPrefix+"/jobs/{id}", s.handleJobGet)
@@ -211,6 +231,8 @@ func handleError(w http.ResponseWriter, err error) {
 		status = http.StatusRequestTimeout
 	case errors.Is(err, context.DeadlineExceeded):
 		status = http.StatusGatewayTimeout
+	case errors.Is(err, os.ErrNotExist):
+		status = http.StatusNotFound
 	}
 	if status == http.StatusInternalServerError {
 		log.Printf("api internal error: %v", err)

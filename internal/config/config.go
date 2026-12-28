@@ -26,6 +26,7 @@ type Config struct {
 	DataDir       string
 	RunDir        string
 	CapturesDir   string
+	EvidenceDir   string
 	WordlistDirs  []string
 	UploadDir     string
 	BuiltinWords  string
@@ -48,6 +49,7 @@ func Load() Config {
 		DataDir:       dataDir,
 		RunDir:        runDir,
 		CapturesDir:   env("WIFI_CAPTURES_DIR", filepath.Join(dataDir, "captures")),
+		EvidenceDir:   env("WIFI_EVIDENCE_DIR", filepath.Join(dataDir, "evidence")),
 		WordlistDirs:  splitList(env("WIFI_WORDLIST_DIRS", "/usr/share/wifi-test-tool/wordlists:"+filepath.Join(dataDir, "wordlists"))),
 		UploadDir:     env("WIFI_WORDLIST_UPLOAD_DIR", filepath.Join(dataDir, "wordlists")),
 		BuiltinWords:  env("WIFI_BUILTIN_WORDLIST", "/usr/share/wifi-test-tool/wordlists/common-wifi.txt"),
@@ -70,7 +72,7 @@ func Load() Config {
 
 // EnsureDirs creates runtime and data directories.
 func (c Config) EnsureDirs() error {
-	dirs := []string{c.DataDir, c.RunDir, c.CapturesDir, c.UploadDir}
+	dirs := []string{c.DataDir, c.RunDir, c.CapturesDir, c.UploadDir, c.EvidenceDir}
 	for _, dir := range dirs {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			return fmt.Errorf("create %s: %w", dir, err)

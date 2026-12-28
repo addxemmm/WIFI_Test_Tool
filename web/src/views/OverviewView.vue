@@ -18,6 +18,9 @@ const quickLinks = [
   { to: '/phishing', zh: '启动 Evil Twin 钓鱼门户', en: 'Launch an evil-twin captive portal' },
   { to: '/crack', zh: '抓取握手包并离线破解', en: 'Capture a handshake and crack offline' },
   { to: '/dos', zh: 'mdk4 / aireplay DoS 测试', en: 'Run mdk4 / aireplay DoS tests' },
+  { to: '/pcap', zh: 'PCAP 流量与明文合规分析', en: 'Analyze PCAP traffic & cleartext' },
+  { to: '/wids', zh: '无线入侵检测（Evil Twin / 泛洪）', en: 'Run WIDS (evil twin / floods)' },
+  { to: '/compliance', zh: 'WIFI_COMP 合规评估与证据导出', en: 'WIFI_COMP compliance & evidence export' },
   { to: '/jobs', zh: '查看后台任务与运行日志', en: 'Inspect background jobs and logs' },
 ]
 
@@ -71,7 +74,7 @@ onMounted(load)
         <div class="overview-copy">
           <span class="badge success">{{ L('容器内一体化运行', 'All-in-one container') }}</span>
           <h1>{{ L('一站式 Wi-Fi 安全测试工作台', 'One workbench for Wi-Fi security testing') }}</h1>
-          <p>{{ L('无需在容器外逐条 docker exec：热点扫描与认证评估、热点管理、钓鱼测试、DeAuth、握手抓包与破解、明文检测、端口扫描和 mdk4 DoS 测试全部通过 Web 控制台完成。', 'No more docker exec wrappers: scanning and security assessment, hotspot management, phishing tests, deauth, handshake capture and cracking, plaintext detection, port scanning and mdk4 DoS testing are all driven from the web console.') }}</p>
+          <p>{{ L('无需在容器外逐条 docker exec：热点扫描与认证评估、热点管理、钓鱼测试、DeAuth、握手抓包与破解、明文检测、端口扫描、mdk4 DoS、PCAP 流量分析、WIDS 入侵检测与 WIFI_COMP_001~010 合规评估全部通过 Web 控制台完成。', 'No more docker exec wrappers: scanning/security assessment, hotspot management, phishing, deauth, handshake capture/cracking, plaintext detection, port scanning, mdk4 DoS, PCAP traffic analysis, WIDS and WIFI_COMP_001~010 compliance assessment are all driven from the web console.') }}</p>
           <div class="hero-badges">
             <span class="badge info">v{{ data.version }}</span>
             <span class="badge success">Go + Vue</span>

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/addxemmm/wifi-test-tool/internal/attack"
+	"github.com/addxemmm/wifi-test-tool/internal/compliance"
 	"github.com/addxemmm/wifi-test-tool/internal/config"
 	"github.com/addxemmm/wifi-test-tool/internal/job"
 	"github.com/addxemmm/wifi-test-tool/internal/sysop"
@@ -27,6 +28,7 @@ func newTestServer(t *testing.T) (*Server, *testutil.FakeRunner) {
 	cfg.DataDir = filepath.Join(dir, "data")
 	cfg.RunDir = filepath.Join(dir, "run")
 	cfg.CapturesDir = filepath.Join(cfg.DataDir, "captures")
+	cfg.EvidenceDir = filepath.Join(cfg.DataDir, "evidence")
 	cfg.UploadDir = filepath.Join(cfg.DataDir, "wordlists")
 	cfg.WordlistDirs = []string{cfg.UploadDir}
 	cfg.BuiltinWords = filepath.Join(dir, "common.txt")
@@ -38,8 +40,9 @@ func newTestServer(t *testing.T) (*Server, *testutil.FakeRunner) {
 	ap := wifi.NewAPManager(cfg, runner)
 	portal := wifi.NewPortalManager(ap, cfg)
 	atk := attack.New(cfg, runner, jobs)
+	comp := compliance.New(cfg, runner, atk)
 	sys := system.New(runner)
-	srv := New(cfg, "test-version", jobs, ap, portal, atk, sys, runner)
+	srv := New(cfg, "test-version", jobs, ap, portal, atk, comp, sys, runner)
 	return srv, runner
 }
 

@@ -14,6 +14,7 @@ import (
 	wifitesttool "github.com/addxemmm/wifi-test-tool"
 	"github.com/addxemmm/wifi-test-tool/internal/api"
 	"github.com/addxemmm/wifi-test-tool/internal/attack"
+	"github.com/addxemmm/wifi-test-tool/internal/compliance"
 	"github.com/addxemmm/wifi-test-tool/internal/config"
 	"github.com/addxemmm/wifi-test-tool/internal/job"
 	"github.com/addxemmm/wifi-test-tool/internal/sysop"
@@ -32,9 +33,10 @@ func main() {
 	apManager := wifi.NewAPManager(cfg, runner)
 	portal := wifi.NewPortalManager(apManager, cfg)
 	atk := attack.New(cfg, runner, jobs)
+	comp := compliance.New(cfg, runner, atk)
 	sys := system.New(runner)
 
-	apiServer := api.New(cfg, wifitesttool.Version, jobs, apManager, portal, atk, sys, runner)
+	apiServer := api.New(cfg, wifitesttool.Version, jobs, apManager, portal, atk, comp, sys, runner)
 	handler := webui.Handler(apiServer.Handler())
 
 	srv := &http.Server{

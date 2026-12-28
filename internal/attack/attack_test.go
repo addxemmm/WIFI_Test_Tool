@@ -24,6 +24,7 @@ func testConfig(t *testing.T) config.Config {
 	cfg.RunDir = filepath.Join(dir, "run")
 	cfg.DataDir = filepath.Join(dir, "data")
 	cfg.CapturesDir = filepath.Join(cfg.DataDir, "captures")
+	cfg.EvidenceDir = filepath.Join(cfg.DataDir, "evidence")
 	cfg.UploadDir = filepath.Join(cfg.DataDir, "wordlists")
 	cfg.WordlistDirs = []string{filepath.Join(cfg.DataDir, "builtin"), cfg.UploadDir}
 	cfg.BuiltinWords = filepath.Join(cfg.DataDir, "builtin", "common.txt")

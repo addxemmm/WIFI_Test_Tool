@@ -53,7 +53,7 @@ docker compose -f deploy/docker/docker-compose.yml build
 - `network_mode: host`：hostapd/dnsmasq/mdk4/aireplay-ng 需要直接操作宿主机网络命名空间的无线接口，钓鱼门户绑定 `192.168.12.1:80`。
 - `privileged: true`：NET_ADMIN/NET_RAW、hostapd 控制、rfkill 等。
 - `-v /dev/bus/usb:/dev/bus/usb`：`usb_modeswitch` 自动切换 MT7612U 所需（普通 hostapd/抓包走内核 nl80211，不需要 USB 设备节点）。
-- `-v wifi-data:/data`：抓包文件与上传字典。
+- `-v wifi-data:/data`：抓包文件、上传字典与合规证据文件（`/data/evidence`）。
 
 ## 4. 部署到测试主机 192.168.100.247
 
@@ -97,7 +97,23 @@ curl -s -X POST http://127.0.0.1:18080/api/v1/scan \
   -H 'Content-Type: application/json' -d '{"interface":"wlx004bf368a52a"}'
 ```
 
-浏览器访问 `http://192.168.100.247:18080`（桌面端 Chromium/Firefox），依次验证概览、扫描与认证检测、热点管理、Wi-Fi 钓鱼、DeAuth、握手抓包与破解、明文检测、端口扫描、Wi-Fi DoS 测试、任务中心、系统与工具链。
+```bash
+# 合规模板与任务
+curl -s http://127.0.0.1:18080/api/v1/compliance/templates | python3 -m json.tool | head -40
+curl -s -X POST http://127.0.0.1:18080/api/v1/compliance/assessments \
+  -H 'Content-Type: application/json' \
+  -d '{"name":"smoke","version":"1.0","dut":{"vendor":"test","model":"dev","mode":"AP"}}'
+
+# PCAP 分析（使用 captures 卷中已有抓包）
+curl -s -X POST http://127.0.0.1:18080/api/v1/analysis/pcap \
+  -H 'Content-Type: application/json' -d '{"capture":"<capture-name>.pcap"}' | python3 -m json.tool | head -60
+
+# WIDS 短时被动抓包（后台任务；用 /jobs/{id} 查询结果）
+curl -s -X POST http://127.0.0.1:18080/api/v1/wids \
+  -H 'Content-Type: application/json' -d '{"interface":"wlx004bf368a52a","duration_sec":15,"channel":0}'
+```
+
+浏览器访问 `http://192.168.100.247:18080`（桌面端 Chromium/Firefox），依次验证概览、扫描与认证检测（含扫描级发现/WPS 详情）、热点管理、Wi-Fi 钓鱼、DeAuth、握手抓包与破解（含规则扩展）、明文检测、PCAP 流量分析、WIDS 无线入侵检测、端口扫描（含基线/风险发现）、Wi-Fi DoS 测试、安全合规评估（WIFI_COMP_001~010、证据上传、报告与 ZIP 导出）、任务中心、系统与工具链。
 
 ## 6. 常用运维
 
@@ -114,6 +130,7 @@ docker volume rm wifi_test_tool_wifi-data                      # 清空抓包与
 
 - 抓包：`/data/captures`（下载/删除通过 API 或卷）
 - 上传字典：`/data/wordlists`
+- 合规证据：`/data/evidence/<assessment-id>/`（对应 `WIFI_EVIDENCE_DIR`；评估元数据在内存，重启后请重新创建任务并重新挂接证据，或提前导出 ZIP 归档）
 - 热点/钓鱼运行时文件：`/run/wifi-test-tool/`（容器内临时目录）
 
 ## 7. 故障排查
@@ -127,3 +144,6 @@ docker volume rm wifi_test_tool_wifi-data                      # 清空抓包与
 | DeAuth/注入失败 | 确认网卡驱动支持 monitor 与注入（MT7612U/rtl8814au 实测正常）；检查是否有残留 `wttmon*` 接口：`iw dev` |
 | 构建下载超时 | 使用 `WIFI_GO_MIRROR` / `WIFI_NODE_MIRROR` / `WIFI_NPM_REGISTRY` 指向国内镜像 |
 | 容器健康检查失败 | `docker logs --tail 100 wifi-test-tool`；确认 `/data` 卷与 `/run/wifi-test-tool` 可写 |
+| WIDS/PCAP 分析结果为空或字段缺失 | 确认容器内 `tshark` 可用（`/api/v1/tools`）；WIDS 需临时创建 `wttmonN` monitor 接口并访问无线网卡；检查是否正在热点/钓鱼任务中占用同一接口（409） |
+| 合规自动评估报目标 BSSID 未找到 | 确认网卡可扫描到目标 AP，并核对 BSSID；自动评估会实时执行 `iw scan` 后按 BSSID 匹配 |
+| 评估重启后丢失 | 评估元数据仅存内存（无数据库设计）；证据文件仍在 `/data/evidence`，重要任务请及时通过「导出证据包 ZIP」归档 |

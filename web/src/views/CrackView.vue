@@ -30,6 +30,7 @@ const crackForm = reactive({
 })
 const wordMode = ref('wordlist')
 const customWords = ref('')
+const expandRules = ref(false)
 const uploading = ref(false)
 const uploadInput = ref(null)
 
@@ -176,6 +177,7 @@ async function startCrack() {
     }
     if (wordMode.value === 'custom') payload.words = customWords.value
     else payload.wordlist = crackForm.wordlist
+    payload.expand_rules = expandRules.value
     const job = await api.crack(payload)
     crackInitialJob.value = job
     crackJob.value = job
@@ -418,6 +420,14 @@ onMounted(() => {
             <textarea v-model="customWords" placeholder="12345678&#10;password&#10;admin12345"></textarea>
             <small>{{ L('自定义内容仅写入临时文件，任务结束后自动删除', 'Custom words are written to a temporary file and removed after the job') }}</small>
           </label>
+          <div class="field full">
+            <span>{{ L('规则扩展弱口令', 'Rule-expanded weak passwords') }}</span>
+            <label class="check">
+              <input v-model="expandRules" type="checkbox">
+              {{ L('启用规则扩展（大小写 / leet / 0-999 数字后缀 / 1990-2026 年份 / 常见特殊后缀）', 'Enable rule expansion (case / leet / 0-999 suffixes / years 1990-2026 / common special suffixes)') }}
+            </label>
+            <small>{{ L('对内置 370 词字典约生成 150 万条候选，覆盖合规要求的“不少于 100 万弱密码”验证；生成需数秒，候选上限 300 万条。', 'With the 370-word built-in list this yields ~1.5M candidates (covering the 1M weak-password requirement); generation takes a few seconds, capped at 3M.') }}</small>
+          </div>
         </div>
         <div v-if="crackError" class="error-panel" style="margin-top: 14px">
           <strong>{{ L('无法开始破解', 'Cannot start crack') }}</strong>
@@ -450,13 +460,13 @@ onMounted(() => {
           <div v-if="crackResult.found" class="key-found">
             <span>{{ L('KEY FOUND · 密码破解成功（测试不通过）', 'KEY FOUND · Password recovered') }}</span>
             <strong>{{ crackResult.key }}</strong>
-            <p class="small muted" style="margin: 8px 0 0">{{ L('BSSID', 'BSSID') }} <span class="mono">{{ crackResult.bssid }}</span> · {{ L('字典', 'wordlist') }} {{ crackResult.wordlist }} · {{ crackResult.keys_tested }} / {{ crackResult.keys_total }}</p>
+            <p class="small muted" style="margin: 8px 0 0">{{ L('BSSID', 'BSSID') }} <span class="mono">{{ crackResult.bssid }}</span> · {{ L('字典', 'wordlist') }} {{ crackResult.wordlist }} · {{ crackResult.keys_tested }} / {{ crackResult.keys_total }}<template v-if="crackResult.expand_rules"> · {{ L('规则扩展', 'expanded') }} {{ (crackResult.expanded_candidates || 0).toLocaleString() }}</template></p>
           </div>
           <div v-else-if="crackResult.key_not_found" class="notice success">
             <span class="notice-mark">✓</span>
             <div>
               <strong>{{ L('KEY NOT FOUND · 字典耗尽未破解出密码', 'KEY NOT FOUND · No password in dictionary') }}</strong>
-              <p>{{ L('已测试', 'Tested') }} {{ crackResult.keys_tested }} / {{ crackResult.keys_total }} {{ L('条候选密码。', 'candidates.') }}</p>
+              <p>{{ L('已测试', 'Tested') }} {{ crackResult.keys_tested }} / {{ crackResult.keys_total }} {{ L('条候选密码。', 'candidates.') }}<template v-if="crackResult.expand_rules"> · {{ L('规则扩展', 'expanded') }} {{ (crackResult.expanded_candidates || 0).toLocaleString() }}</template></p>
             </div>
           </div>
           <div v-else-if="crackJob.error" class="error-panel">
@@ -549,7 +559,7 @@ onMounted(() => {
       @confirm="startCrack"
       @cancel="crackConfirm = false"
     >
-      <p>{{ L('将使用 aircrack-ng 对', 'aircrack-ng will test') }} <b class="mono">{{ crackForm.capture }}</b> {{ L('中的 WPA 握手（BSSID', 'handshake for BSSID') }} <b class="mono">{{ crackForm.bssid }}</b>）{{ L('进行字典破解，来源：', '; wordlist source:') }} <b>{{ wordMode === 'custom' ? L('自定义密码', 'custom words') : crackForm.wordlist }}</b>。</p>
+      <p>{{ L('将使用 aircrack-ng 对', 'aircrack-ng will test') }} <b class="mono">{{ crackForm.capture }}</b> {{ L('中的 WPA 握手（BSSID', 'handshake for BSSID') }} <b class="mono">{{ crackForm.bssid }}</b>）{{ L('进行字典破解，来源：', '; wordlist source:') }} <b>{{ wordMode === 'custom' ? L('自定义密码', 'custom words') : crackForm.wordlist }}</b><template v-if="expandRules"> + {{ L('规则扩展（约百万级候选）', 'rule expansion (~1M+ candidates)') }}</template>。</p>
     </ConfirmModal>
   </section>
 </template>

@@ -83,9 +83,35 @@ export const api = {
   dosModes: () => request('/dos/modes'),
   dos: (cfg) => request('/dos', { method: 'POST', body: cfg }),
 
+  wids: (cfg) => request('/wids', { method: 'POST', body: cfg }),
+  pcapAnalyze: (cfg) => request('/analysis/pcap', { method: 'POST', body: cfg }),
+  uploadPcap: (file) => {
+    const form = new FormData()
+    form.append('file', file, file.name)
+    return request('/analysis/pcap/upload', { method: 'POST', body: form })
+  },
+
   jobs: (kind = '') => request(kind ? `/jobs?kind=${encodeURIComponent(kind)}` : '/jobs'),
   job: (id) => request(`/jobs/${encodeURIComponent(id)}`),
   stopJob: (id) => request(`/jobs/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+
+  complianceTemplates: () => request('/compliance/templates'),
+  complianceList: () => request('/compliance/assessments'),
+  complianceCreate: (cfg) => request('/compliance/assessments', { method: 'POST', body: cfg }),
+  complianceGet: (id) => request(`/compliance/assessments/${encodeURIComponent(id)}`),
+  complianceUpdate: (id, cfg) => request(`/compliance/assessments/${encodeURIComponent(id)}`, { method: 'PUT', body: cfg }),
+  complianceDelete: (id) => request(`/compliance/assessments/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  complianceUpdateCase: (id, caseId, cfg) => request(`/compliance/assessments/${encodeURIComponent(id)}/cases/${encodeURIComponent(caseId)}`, { method: 'PUT', body: cfg }),
+  complianceAuto: (id, caseId, cfg) => request(`/compliance/assessments/${encodeURIComponent(id)}/auto/${encodeURIComponent(caseId)}`, { method: 'POST', body: cfg }),
+  complianceUploadEvidence: (id, caseId, file) => {
+    const form = new FormData()
+    form.append('file', file, file.name)
+    return request(`/compliance/assessments/${encodeURIComponent(id)}/evidence?case_id=${encodeURIComponent(caseId)}`, { method: 'POST', body: form })
+  },
+  complianceDeleteEvidence: (id, evId) => request(`/compliance/assessments/${encodeURIComponent(id)}/evidence/${encodeURIComponent(evId)}`, { method: 'DELETE' }),
+  complianceEvidenceUrl: (id, evId) => `${BASE}/compliance/assessments/${encodeURIComponent(id)}/evidence/${encodeURIComponent(evId)}`,
+  complianceReportUrl: (id) => `${BASE}/compliance/assessments/${encodeURIComponent(id)}/report`,
+  complianceExportUrl: (id) => `${BASE}/compliance/assessments/${encodeURIComponent(id)}/export`,
 
   health: () => request('/health'),
 }
