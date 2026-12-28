@@ -61,8 +61,8 @@ type USBAdapter struct {
 
 // Probe inspects Linux sysfs and iw output. SysRoot is configurable for tests.
 type Probe struct {
-	Runner  sysop.Runner
-	SysRoot string
+	Runner   sysop.Runner
+	SysRoot  string
 	ProcRoot string
 }
 

@@ -29,18 +29,16 @@ type ToolStatus struct {
 
 // HostInfo summarises the runtime environment.
 type HostInfo struct {
-	Hostname     string `json:"hostname"`
-	Kernel       string `json:"kernel"`
-	OS           string `json:"os"`
-	Arch         string `json:"arch"`
-	CPUs         int    `json:"cpus"`
-	MemoryMB     int    `json:"memory_mb,omitempty"`
-	UptimeSec    int64  `json:"uptime_sec,omitempty"`
-	InContainer  bool   `json:"in_container"`
-	KVMDevice    bool   `json:"kvm_device"`
-	KVMUsable    bool   `json:"kvm_usable"`
-	GoVersion    string `json:"go_version"`
-	BootTime     string `json:"boot_time,omitempty"`
+	Hostname    string `json:"hostname"`
+	Kernel      string `json:"kernel"`
+	OS          string `json:"os"`
+	Arch        string `json:"arch"`
+	CPUs        int    `json:"cpus"`
+	MemoryMB    int    `json:"memory_mb,omitempty"`
+	UptimeSec   int64  `json:"uptime_sec,omitempty"`
+	InContainer bool   `json:"in_container"`
+	GoVersion   string `json:"go_version"`
+	BootTime    string `json:"boot_time,omitempty"`
 }
 
 type toolSpec struct {
@@ -61,7 +59,6 @@ var toolSpecs = []toolSpec{
 	{"tcpdump", "tcpdump", "数据包捕获", "analysis", []string{"--version"}},
 	{"tshark", "tshark", "数据包解析（握手识别/明文流量分析）", "analysis", []string{"-v"}},
 	{"macchanger", "macchanger", "MAC 地址查询/修改", "core", []string{"--version"}},
-	{"qemu-system-x86_64", "qemu-system-x86_64", "FragAttacks 隔离虚拟机运行时", "vm", []string{"--version"}},
 }
 
 var versionRe = regexp.MustCompile(`(?i)(\d+\.\d+(?:\.\d+)?)`)
@@ -70,10 +67,10 @@ var versionRe = regexp.MustCompile(`(?i)(\d+\.\d+(?:\.\d+)?)`)
 type Service struct {
 	runner sysop.Runner
 
-	mu        sync.Mutex
-	tools     []ToolStatus
-	toolsAt   time.Time
-	cacheTTL  time.Duration
+	mu       sync.Mutex
+	tools    []ToolStatus
+	toolsAt  time.Time
+	cacheTTL time.Duration
 }
 
 // New creates a system Service.
@@ -97,13 +94,6 @@ func (s *Service) HostInfo() HostInfo {
 		UptimeSec:   uptimeSeconds(),
 		InContainer: fileExists("/.dockerenv"),
 		GoVersion:   runtime.Version(),
-	}
-	if st, err := os.Stat("/dev/kvm"); err == nil && !st.IsDir() {
-		info.KVMDevice = true
-		if f, err := os.OpenFile("/dev/kvm", os.O_RDWR, 0); err == nil {
-			info.KVMUsable = true
-			_ = f.Close()
-		}
 	}
 	if up := info.UptimeSec; up > 0 {
 		info.BootTime = time.Now().Add(-time.Duration(up) * time.Second).Format(time.RFC3339)

@@ -133,16 +133,16 @@ func (s *Service) runPlaintext(runCtx context.Context, j *job.Job, req Plaintext
 		j.Logf("[+] 未发现明文应用层流量")
 	}
 	return map[string]any{
-		"interface":              req.Interface,
-		"duration_sec":           duration,
-		"pcap":                   name,
-		"pcap_bytes":             info.Size(),
-		"http_requests":          reqs,
+		"interface":               req.Interface,
+		"duration_sec":            duration,
+		"pcap":                    name,
+		"pcap_bytes":              info.Size(),
+		"http_requests":           reqs,
 		"http_requests_truncated": truncated,
-		"cleartext_credentials":  creds,
-		"protocols":              protos,
-		"risk":                   risk,
-		"warnings":               warnings,
+		"cleartext_credentials":   creds,
+		"protocols":               protos,
+		"risk":                    risk,
+		"warnings":                warnings,
 	}, nil
 }
 

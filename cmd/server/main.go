@@ -15,7 +15,6 @@ import (
 	"github.com/addxemmm/wifi-test-tool/internal/api"
 	"github.com/addxemmm/wifi-test-tool/internal/attack"
 	"github.com/addxemmm/wifi-test-tool/internal/config"
-	"github.com/addxemmm/wifi-test-tool/internal/fragattacks"
 	"github.com/addxemmm/wifi-test-tool/internal/job"
 	"github.com/addxemmm/wifi-test-tool/internal/sysop"
 	"github.com/addxemmm/wifi-test-tool/internal/system"
@@ -33,10 +32,9 @@ func main() {
 	apManager := wifi.NewAPManager(cfg, runner)
 	portal := wifi.NewPortalManager(apManager, cfg)
 	atk := attack.New(cfg, runner, jobs)
-	frag := fragattacks.NewManager(cfg.FragVM, runner, jobs)
 	sys := system.New(runner)
 
-	apiServer := api.New(cfg, wifitesttool.Version, jobs, apManager, portal, atk, frag, sys, runner)
+	apiServer := api.New(cfg, wifitesttool.Version, jobs, apManager, portal, atk, sys, runner)
 	handler := webui.Handler(apiServer.Handler())
 
 	srv := &http.Server{
@@ -70,7 +68,6 @@ func main() {
 	defer cancel()
 	portal.Shutdown(shutdownCtx)
 	apManager.Shutdown(shutdownCtx)
-	frag.Stop(shutdownCtx)
 	if err := srv.Shutdown(shutdownCtx); err != nil {
 		log.Printf("http shutdown: %v", err)
 	}

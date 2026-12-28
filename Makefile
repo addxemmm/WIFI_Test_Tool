@@ -22,7 +22,7 @@ docker:
 	docker compose -f deploy/docker/docker-compose.yml build
 
 deploy:
-	python scripts/deploy_to_remote.py --up --frag-tar ../Fragattacks/docker_image/fragattacks.tar.gz
+	python scripts/deploy_to_remote.py --up
 
 clean:
 	rm -rf bin web/dist web/node_modules internal/webui/dist/*

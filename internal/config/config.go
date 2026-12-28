@@ -11,23 +11,6 @@ import (
 	"time"
 )
 
-// FragVMConfig controls the embedded FragAttacks QEMU virtual machine.
-type FragVMConfig struct {
-	// Enabled is "auto" (default), "1" or "0". Auto enables the VM when the
-	// disk image and /dev/kvm are present.
-	Enabled        string
-	QEMU           string
-	Kernel         string
-	Initrd         string
-	Disk           string
-	AgentPort      int
-	SerialLog      string
-	MemoryMB       int
-	CPUs           int
-	USBIDs         []string
-	DefaultTimeout time.Duration
-}
-
 // APNetConfig describes the IPv4 network created by the hotspot engine.
 type APNetConfig struct {
 	IP        string
@@ -50,7 +33,6 @@ type Config struct {
 	ToolsDir      string
 	PortalPort    int
 	APNet         APNetConfig
-	FragVM        FragVMConfig
 	HostapdBin    string
 	DnsmasqBin    string
 	HostapdCliBin string
@@ -82,19 +64,6 @@ func Load() Config {
 			Netmask:   "255.255.255.0",
 			DHCPStart: env("WIFI_AP_DHCP_START", "192.168.12.10"),
 			DHCPEnd:   env("WIFI_AP_DHCP_END", "192.168.12.200"),
-		},
-		FragVM: FragVMConfig{
-			Enabled:        env("WIFI_FRAG_VM", "auto"),
-			QEMU:           env("WIFI_FRAG_QEMU", "qemu-system-x86_64"),
-			Kernel:         env("WIFI_FRAG_KERNEL", "/opt/fragattacks/vmlinuz"),
-			Initrd:         env("WIFI_FRAG_INITRD", "/opt/fragattacks/initrd.img"),
-			Disk:           env("WIFI_FRAG_DISK", "/opt/fragattacks/fragattacks-vm.qcow2"),
-			AgentPort:      envInt("WIFI_FRAG_AGENT_PORT", 19090),
-			SerialLog:      env("WIFI_FRAG_SERIAL_LOG", filepath.Join(runDir, "frag-vm-serial.log")),
-			MemoryMB:       envInt("WIFI_FRAG_MEM_MB", 1024),
-			CPUs:           envInt("WIFI_FRAG_CPUS", 2),
-			USBIDs:         splitList(env("WIFI_FRAG_USB_IDS", "")),
-			DefaultTimeout: time.Duration(envInt("WIFI_FRAG_TIMEOUT", 180)) * time.Second,
 		},
 	}
 }

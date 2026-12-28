@@ -10,7 +10,7 @@ const error = ref('')
 const availableTools = computed(() => (data.value ? data.value.tools.filter((t) => t.available).length : 0))
 const totalTools = computed(() => (data.value ? data.value.tools.length : 0))
 const ap = computed(() => (data.value ? data.value.ap : null))
-const frag = computed(() => (data.value ? data.value.fragattacks : null))
+const phishing = computed(() => (data.value ? data.value.phishing : null))
 
 const quickLinks = [
   { to: '/scan', zh: '扫描附近热点并评估认证/加密', en: 'Scan nearby APs and assess security' },
@@ -18,26 +18,8 @@ const quickLinks = [
   { to: '/phishing', zh: '启动 Evil Twin 钓鱼门户', en: 'Launch an evil-twin captive portal' },
   { to: '/crack', zh: '抓取握手包并离线破解', en: 'Capture a handshake and crack offline' },
   { to: '/dos', zh: 'mdk4 / aireplay DoS 测试', en: 'Run mdk4 / aireplay DoS tests' },
-  { to: '/fragattacks', zh: 'FragAttacks CVE 漏洞验证', en: 'Verify FragAttacks CVEs' },
+  { to: '/jobs', zh: '查看后台任务与运行日志', en: 'Inspect background jobs and logs' },
 ]
-
-function fragStateLabel(st) {
-  if (!st) return '—'
-  if (st.state === 'running') return L('运行中', 'Running')
-  if (st.state === 'starting') return L('启动中', 'Starting')
-  if (st.state === 'error') return L('异常', 'Error')
-  if (st.state === 'unavailable') return L('不可用', 'Unavailable')
-  return L('已停止', 'Stopped')
-}
-
-function fragClass(st) {
-  if (!st) return 'neutral'
-  if (st.state === 'running') return 'success'
-  if (st.state === 'error') return 'danger'
-  if (st.state === 'starting') return 'info'
-  if (st.state === 'unavailable') return 'warning'
-  return 'neutral'
-}
 
 async function load() {
   loading.value = true
@@ -79,7 +61,7 @@ onMounted(load)
         <div>
           <div class="state-symbol">…</div>
           <h3>{{ L('正在读取运行环境', 'Loading runtime information') }}</h3>
-          <p>{{ L('探测无线网卡、工具链与 FragAttacks 虚拟机状态…', 'Probing wireless adapters, tools and the FragAttacks VM…') }}</p>
+          <p>{{ L('探测无线网卡、工具链、热点与任务状态…', 'Probing wireless adapters, tools, hotspot and job state…') }}</p>
         </div>
       </div>
     </div>
@@ -89,12 +71,12 @@ onMounted(load)
         <div class="overview-copy">
           <span class="badge success">{{ L('容器内一体化运行', 'All-in-one container') }}</span>
           <h1>{{ L('一站式 Wi-Fi 安全测试工作台', 'One workbench for Wi-Fi security testing') }}</h1>
-          <p>{{ L('无需在容器外逐条 docker exec：扫描、热点、钓鱼、DeAuth、握手抓包与破解、明文检测、端口扫描、DoS 以及 FragAttacks 漏洞验证全部通过 Web 控制台完成。', 'No more docker exec wrappers: scanning, hotspot, phishing, deauth, handshake capture and cracking, plaintext detection, port scan, DoS and FragAttacks verification are all driven from the web console.') }}</p>
+          <p>{{ L('无需在容器外逐条 docker exec：热点扫描与认证评估、热点管理、钓鱼测试、DeAuth、握手抓包与破解、明文检测、端口扫描和 mdk4 DoS 测试全部通过 Web 控制台完成。', 'No more docker exec wrappers: scanning and security assessment, hotspot management, phishing tests, deauth, handshake capture and cracking, plaintext detection, port scanning and mdk4 DoS testing are all driven from the web console.') }}</p>
           <div class="hero-badges">
             <span class="badge info">v{{ data.version }}</span>
             <span class="badge success">Go + Vue</span>
             <span class="badge">{{ L('无状态 · 无数据库', 'Stateless · No DB') }}</span>
-            <span class="badge">{{ L('宿主机内核无需改动', 'No host kernel changes') }}</span>
+            <span class="badge">{{ L('通用 Wi-Fi 安全验证', 'General Wi-Fi security testing') }}</span>
           </div>
         </div>
         <svg class="hero-art" viewBox="0 0 360 260" role="img" :aria-label="L('无线安全检测示意图', 'Wireless security illustration')">
@@ -116,7 +98,7 @@ onMounted(load)
         <div class="card metric">
           <p class="metric-label">{{ L('工具链可用', 'Tools available') }}</p>
           <span class="metric-value">{{ availableTools }}/{{ totalTools }}</span>
-          <small>{{ L('aircrack / mdk4 / hostapd / tshark / QEMU', 'aircrack / mdk4 / hostapd / tshark / QEMU') }}</small>
+          <small>{{ L('aircrack / mdk4 / hostapd / tshark / iw', 'aircrack / mdk4 / hostapd / tshark / iw') }}</small>
         </div>
         <div class="card metric">
           <p class="metric-label">{{ L('热点状态', 'Hotspot state') }}</p>
@@ -124,9 +106,9 @@ onMounted(load)
           <small>{{ ap && ap.running ? `${ap.config.interface} · ${ap.config.band} · ch ${ap.config.channel}` : L('可在“热点管理”中启动', 'Start it from Hotspot') }}</small>
         </div>
         <div class="card metric">
-          <p class="metric-label">FragAttacks VM</p>
-          <span class="metric-value">{{ fragStateLabel(frag) }}</span>
-          <small>{{ frag && frag.kernel ? 'Linux ' + frag.kernel : (frag && frag.reason ? frag.reason : L('QEMU 隔离内核 5.8 + 补丁驱动', 'QEMU-isolated kernel 5.8 + patched drivers')) }}</small>
+          <p class="metric-label">{{ L('钓鱼门户', 'Phishing portal') }}</p>
+          <span class="metric-value">{{ phishing && phishing.running ? L('运行中', 'Running') : L('未启动', 'Stopped') }}</span>
+          <small>{{ phishing && phishing.running ? (phishing.portal_url || L('门户已就绪', 'Portal ready')) : L('可在“Wi-Fi 钓鱼测试”中启动', 'Start it from Phishing Test') }}</small>
         </div>
       </div>
 
@@ -215,7 +197,7 @@ onMounted(load)
         <span class="notice-mark">!</span>
         <div>
           <strong>{{ L('仅限授权测试', 'Authorized testing only') }}</strong>
-          <p>{{ L('本工具会主动发送 DeAuth、泛洪、钓鱼门户与 FragAttacks 测试帧，仅可在你拥有或已获得书面授权的无线网络与设备上使用。', 'This tool transmits deauth, flood, phishing portal and FragAttacks frames. Use it only on wireless networks and devices you own or are explicitly authorized to test.') }}</p>
+          <p>{{ L('本工具会主动发送 DeAuth、泛洪与钓鱼门户页面，仅可在你拥有或已获得书面授权的无线网络与设备上使用。', 'This tool transmits deauth and flood frames and hosts phishing portals. Use it only on wireless networks and devices you own or are explicitly authorized to test.') }}</p>
         </div>
       </div>
     </template>

@@ -7,12 +7,12 @@ environment variables; no secrets are stored in the repository.
 Example:
   WIFI_REMOTE_PASSWORD=... python scripts/deploy_to_remote.py \
       --host 192.168.100.247 --user emba \
-      --remote-dir /home/emba/workspace/WIFI_Test_Tool \
-      --frag-tar ../Fragattacks/docker_image/fragattacks.tar.gz --up
+      --remote-dir /home/emba/workspace/WIFI_Test_Tool --up
 """
 import argparse
 import io
 import os
+import shlex
 import stat
 import sys
 import tarfile
@@ -25,7 +25,7 @@ except ImportError:
     sys.exit(2)
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-EXCLUDE_DIRS = {".git", "node_modules", "dist", "bin", "data", ".deploy", "__pycache__", "vm", ".idea", ".vscode"}
+EXCLUDE_DIRS = {".git", "node_modules", "dist", "bin", "data", ".deploy", "__pycache__", ".idea", ".vscode"}
 EXCLUDE_FILES = {".DS_Store", "Thumbs.db"}
 
 
@@ -42,11 +42,9 @@ def build_archive():
                     continue
                 full = os.path.join(base, name)
                 rel = os.path.relpath(full, ROOT)
-                if rel.startswith("deploy" + os.sep + "vm" + os.sep):
-                    continue
                 if rel.startswith("internal" + os.sep + "webui" + os.sep + "dist" + os.sep) and name != ".gitkeep":
                     continue
-                if name.endswith((".cap", ".pcap", ".tar.gz", ".qcow2")):
+                if name.endswith((".cap", ".pcap", ".tar.gz")):
                     continue
                 arc = rel.replace(os.sep, "/")
                 info = tf.gettarinfo(full, arc)
@@ -103,7 +101,6 @@ def main():
     parser.add_argument("--user", default=os.environ.get("WIFI_REMOTE_USER", "emba"))
     parser.add_argument("--password", default=os.environ.get("WIFI_REMOTE_PASSWORD", ""))
     parser.add_argument("--remote-dir", default="/home/emba/workspace/WIFI_Test_Tool")
-    parser.add_argument("--frag-tar", default="", help="legacy fragattacks.tar.gz to upload and load if fragattacks:1.0 is missing")
     parser.add_argument("--no-build", action="store_true")
     parser.add_argument("--up", action="store_true", help="docker compose up -d and wait for health")
     args = parser.parse_args()
@@ -131,34 +128,23 @@ def main():
 
         code, _, _ = run(
             ssh,
-            "set -eu; cd '%s'; rm -rf web internal cmd scripts deploy/docker deploy/wordlists docs; "
+            "set -eu; cd '%s'; rm -rf web internal cmd scripts deploy docs; "
             "tar --no-same-owner --no-same-permissions -xzf .deploy/source.tgz; "
-            "chmod +x deploy/docker/entrypoint.sh scripts/*.sh scripts/*.py deploy/docker/fragagent/init.sh deploy/docker/fragagent/agent.py; "
+            "chmod +x deploy/docker/entrypoint.sh scripts/*.sh scripts/*.py; "
             "echo extracted" % args.remote_dir,
         )
         if code != 0:
             raise SystemExit("extract failed")
 
-        if args.frag_tar:
-            abs_tar = os.path.abspath(args.frag_tar)
-            if not os.path.isfile(abs_tar):
-                raise SystemExit("frag tar not found: %s" % abs_tar)
-            code, out, _ = run(ssh, "docker image inspect fragattacks:1.0 >/dev/null 2>&1 && echo yes || echo no")
-            if "yes" not in out:
-                remote_tar = "%s/deploy/vm/fragattacks.tar.gz" % args.remote_dir
-                run(ssh, "mkdir -p '%s/deploy/vm'" % args.remote_dir)
-                print("[*] uploading %s (%.1f MiB) ..." % (abs_tar, os.path.getsize(abs_tar) / 1024.0 / 1024.0))
-                upload(ssh, abs_tar, remote_tar)
-                print("[*] docker load ...")
-                code, _, _ = run(ssh, "docker load -i '%s'" % remote_tar)
-                if code != 0:
-                    raise SystemExit("docker load failed")
-            else:
-                print("[ok] fragattacks:1.0 already loaded")
-
         if not args.no_build:
             print("[*] docker compose build ...")
-            code, _, _ = run(ssh, "cd '%s' && docker compose -f deploy/docker/docker-compose.yml build" % args.remote_dir, timeout=None)
+            env_keys = ("WIFI_GO_MIRROR", "WIFI_NODE_MIRROR", "WIFI_NPM_REGISTRY", "WIFI_UBUNTU_IMAGE", "WIFI_GO_VERSION", "WIFI_NODE_VERSION")
+            env_prefix = "".join("%s=%s " % (k, shlex.quote(os.environ[k])) for k in env_keys if os.environ.get(k))
+            code, _, _ = run(
+                ssh,
+                "cd '%s' && %sdocker compose -f deploy/docker/docker-compose.yml build" % (args.remote_dir, env_prefix),
+                timeout=None,
+            )
             if code != 0:
                 raise SystemExit("docker build failed")
 

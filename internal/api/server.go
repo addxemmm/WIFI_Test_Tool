@@ -15,7 +15,6 @@ import (
 
 	"github.com/addxemmm/wifi-test-tool/internal/attack"
 	"github.com/addxemmm/wifi-test-tool/internal/config"
-	"github.com/addxemmm/wifi-test-tool/internal/fragattacks"
 	"github.com/addxemmm/wifi-test-tool/internal/job"
 	"github.com/addxemmm/wifi-test-tool/internal/sysop"
 	"github.com/addxemmm/wifi-test-tool/internal/system"
@@ -32,7 +31,6 @@ type Server struct {
 	ap      *wifi.APManager
 	portal  *wifi.PortalManager
 	attack  *attack.Service
-	frag    *fragattacks.Manager
 	sys     *system.Service
 	runner  sysop.Runner
 	probe   wifi.Probe
@@ -40,13 +38,13 @@ type Server struct {
 
 // New constructs the API server.
 func New(cfg config.Config, version string, jobs *job.Manager, ap *wifi.APManager, portal *wifi.PortalManager,
-	atk *attack.Service, frag *fragattacks.Manager, sys *system.Service, runner sysop.Runner) *Server {
+	atk *attack.Service, sys *system.Service, runner sysop.Runner) *Server {
 	if runner == nil {
 		runner = sysop.ExecRunner{}
 	}
 	return &Server{
 		cfg: cfg, version: version, jobs: jobs, ap: ap, portal: portal,
-		attack: atk, frag: frag, sys: sys, runner: runner,
+		attack: atk, sys: sys, runner: runner,
 		probe: wifi.Probe{Runner: runner},
 	}
 }
@@ -95,13 +93,6 @@ func (s *Server) routes(mux *http.ServeMux) {
 	mux.HandleFunc("GET "+apiPrefix+"/jobs/{id}", s.handleJobGet)
 	mux.HandleFunc("GET "+apiPrefix+"/jobs/{id}/log", s.handleJobLog)
 	mux.HandleFunc("DELETE "+apiPrefix+"/jobs/{id}", s.handleJobStop)
-
-	mux.HandleFunc("GET "+apiPrefix+"/fragattacks/catalog", s.handleFragCatalog)
-	mux.HandleFunc("GET "+apiPrefix+"/fragattacks/status", s.handleFragStatus)
-	mux.HandleFunc("POST "+apiPrefix+"/fragattacks/vm/start", s.handleFragVMStart)
-	mux.HandleFunc("POST "+apiPrefix+"/fragattacks/vm/stop", s.handleFragVMStop)
-	mux.HandleFunc("GET "+apiPrefix+"/fragattacks/interfaces", s.handleFragInterfaces)
-	mux.HandleFunc("POST "+apiPrefix+"/fragattacks/run", s.handleFragRun)
 
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "API endpoint not found")

@@ -1,33 +1,31 @@
-# 部署指南
+# 部署与运维
 
-## 1. 宿主机要求
+## 1. 环境要求（目标 Linux 宿主机）
 
-- Linux x86_64（验证环境：Ubuntu 24.04，内核 6.17，Docker 28.x，已配置镜像加速）
-- Docker + Docker Compose v2，当前用户在 `docker` 组
-- `/dev/kvm` 存在且对容器可访问（`ls -l /dev/kvm`）；BIOS 开启虚拟化
-- USB 无线网卡：普通热点/DeAuth/抓包/钓鱼需要宿主机已有驱动并生成 `wl*` 接口（如 `rtw88_8814au` 驱动的 TP-Link Archer T9UH）
-- FragAttacks VM：需要旧版 `fragattacks:1.0` 镜像（原工具 `WIFI_tools/Fragattacks/docker_image/fragattacks.tar.gz`），以及 5.8 补丁驱动支持的网卡（MT76x2u / ath9k_htc 等，详见 FRAGATTACKS.md）
+- x86_64 Linux（实测 Ubuntu 24.04.5 LTS，内核 `6.17.0-29-generic`）
+- Docker + Docker Compose v2
+- 一块宿主机内核已驱动的 USB 无线网卡：
+  - **推荐 MediaTek MT7612U（Mercusys/MERCURY AC1200）**：宿主 `mt76x2u` 原生驱动，扫描/热点/DeAuth/抓包/注入/DoS 全部可用；冷插时的虚拟 CD-ROM 模式由容器自动切换（见第 2 节）。
+  - TP-Link Archer T9UH v1（`2357:0106`，RTL8814AU，宿主机 `rtw88_8814au`）：同样支持全部功能，无需模式切换。
 
-> 宿主机内核与驱动**不需要**任何改动。不要安装 5.8 内核，也不要替换 mac80211 模块。
+不需要 `/dev/kvm`，不需要 `fragattacks:1.0` 旧镜像，不需要也不支持更换宿主机内核或无线驱动。
 
-## 2. 准备旧版 FragAttacks 基础镜像
+## 2. 网卡与模式切换
 
-`fragattacks:1.0` 是旧工具遗留的 Ubuntu 20.04 根文件系统，内含 Linux 5.8.0-63 内核、fragattacks 补丁模块、编译好的 hostapd 与 `/root/fragattacks`。构建阶段会以它作为 `fragroot` 生成 VM 磁盘镜像。
+MT7612U 每次冷启动或重新上电会先以虚拟 CD-ROM 出现（`0e8d:2870`，卷标 `MERCURY`，出现 `/dev/sr0`），执行一次 SCSI eject 后才变成 Wi-Fi 设备（`2c4e:0103`，`mt76x2u`）。
+
+- **容器自动处理**：`entrypoint.sh` 每 2 秒轮询 `/sys/bus/usb/devices`，发现 `0e8d:2870` 时通过 `/dev/bus/usb` 执行 `usb_modeswitch -K -W -v 0e8d -p 2870`，把设备切到 Wi-Fi 模式（`docker logs wifi-test-tool` 中可见 `[wifi-test-tool] MediaTek ... switching` 日志）。宿主机无需安装 `usb-modeswitch` 或 udev 规则。
+- **手动兜底**（例如直接在宿主机测试）：
 
 ```bash
-# 方式 A：脚本自动查找 ../Fragattacks/docker_image/fragattacks.tar.gz
-scripts/load_legacy_fragattacks.sh
-
-# 方式 B：手动加载
-docker load -i /path/to/fragattacks.tar.gz
-docker image inspect fragattacks:1.0
+sudo usb_modeswitch -K -W -v 0e8d -p 2870   # 或直接 eject /dev/sr0
+lsusb | grep 2c4e:0103                       # 应出现 Mercucys INC 802.11ac WLAN
+ip -br link | grep wlx                       # 应出现 wlx... 接口
 ```
-
-加载后该镜像本身不会被直接运行，仅作为构建阶段来源；最终运行时镜像不包含这个 683MB 的镜像层，只包含压缩后的 qcow2（约 0.8-1.2 GB，取决于内容）。
 
 ## 3. 构建与启动
 
-镜像构建只依赖两个基础镜像：`ubuntu:22.04` 与 legacy `fragattacks:1.0`。Node.js 20 与 Go 1.22 工具链在构建阶段以官方 tarball 形式下载，不依赖拉取 `node`/`golang` 大镜像。
+镜像只依赖 `ubuntu:22.04` 基础镜像；Node.js 20 与 Go 1.22 在构建阶段以下载 tarball 方式安装，不依赖拉取 `node`/`golang` 大镜像。
 
 ```bash
 cd /home/emba/workspace/WIFI_Test_Tool
@@ -48,100 +46,84 @@ docker compose -f deploy/docker/docker-compose.yml build
 
 1. `web-builder`：下载 Node 20，`npm install` 并 `vite build` 生成 `web/dist`；
 2. `go-builder`：下载 Go 1.22，把前端 dist 内嵌进 Go 二进制；
-3. `vm-builder`：以 `fragattacks:1.0` 为根文件系统注入 `/init` 与 `agent.py`，生成 6G ext4 根盘并压缩成 qcow2；
-4. 运行时镜像：安装 `aircrack-ng`、`mdk4`、`hostapd`、`dnsmasq-base`、`iw`、`tcpdump`、`tshark`、`macchanger`、`qemu-system-x86` 等，拷贝二进制、内置字典与 VM 镜像。
+3. 运行时镜像：安装 `aircrack-ng`、`mdk4`、`hostapd`、`dnsmasq-base`、`iw`、`tcpdump`、`tshark`、`macchanger`、`usb-modeswitch` 等，拷贝二进制、内置字典与 entrypoint。
 
-等价的手动 `docker run`：
+容器运行参数（已写入 compose）：
 
-```bash
-docker run -d --name wifi-test-tool --restart unless-stopped \
-  --privileged --net=host \
-  --device /dev/kvm \
-  -v /dev/bus/usb:/dev/bus/usb \
-  -v wifi-data:/data \
-  -e WIFI_LISTEN=0.0.0.0:18080 \
-  wifi-test-tool:1.0.0
-```
+- `network_mode: host`：hostapd/dnsmasq/mdk4/aireplay-ng 需要直接操作宿主机网络命名空间的无线接口，钓鱼门户绑定 `192.168.12.1:80`。
+- `privileged: true`：NET_ADMIN/NET_RAW、hostapd 控制、rfkill 等。
+- `-v /dev/bus/usb:/dev/bus/usb`：`usb_modeswitch` 自动切换 MT7612U 所需（普通 hostapd/抓包走内核 nl80211，不需要 USB 设备节点）。
+- `-v wifi-data:/data`：抓包文件与上传字典。
 
-访问：`http://<宿主机IP>:18080`
-
-## 4. 从 Windows 部署
+## 4. 部署到测试主机 192.168.100.247
 
 ```powershell
 cd C:\Onedrive\Workspace\addx\sdr\WIFI_tools\WiFi_Test_Tool
-$env:WIFI_REMOTE_PASSWORD = "<password>"
+$env:WIFI_REMOTE_PASSWORD = '<remote-password>'
+$env:WIFI_GO_MIRROR = 'https://mirrors.aliyun.com/golang'
+$env:WIFI_NODE_MIRROR = 'https://npmmirror.com/mirrors/node'
+$env:WIFI_NPM_REGISTRY = 'https://registry.npmmirror.com'
 python scripts\deploy_to_remote.py --host 192.168.100.247 --user emba `
-  --remote-dir /home/emba/workspace/WIFI_Test_Tool `
-  --frag-tar ..\Fragattacks\docker_image\fragattacks.tar.gz --up
+  --remote-dir /home/emba/workspace/WIFI_Test_Tool --up
 ```
 
-- 脚本把当前工作区源码打包为 tar.gz（排除 `.git`、`node_modules`、`web/dist`、`deploy/vm` 等）上传并解压到远端目录；
-- 若远端没有 `fragattacks:1.0` 且提供了 `--frag-tar`，会 SFTP 上传该 tar.gz 并 `docker load`；
-- 执行 `docker compose build`、`up -d`，轮询 `http://127.0.0.1:18080/api/v1/health`；
-- 密码仅从 `--password` 或 `WIFI_REMOTE_PASSWORD` 读取。
+脚本会打包源码（排除 node_modules/.git/大文件）、上传到远端、清理旧的 `web/internal/cmd/scripts/deploy/docs` 后解压，再执行 `docker compose build` 与 `up -d`，并轮询 `/api/v1/health`。密码只从命令行或环境变量读取，不写入仓库。上面的三个 `WIFI_*_MIRROR/REGISTRY` 变量会转发给远端的 `docker compose build`。
 
-## 5. 验证清单
+也可以 SSH 上远端手工执行：
 
 ```bash
-scripts/smoke.sh http://127.0.0.1:18080
+cd /home/emba/workspace/WIFI_Test_Tool
+docker compose -f deploy/docker/docker-compose.yml up -d --build
 ```
 
-真实硬件验证（在远端执行，使用 `wlx...` 网卡）：
+## 5. 验证
 
 ```bash
-# 1. 状态与人接口
-curl -s http://127.0.0.1:18080/api/v1/system | python3 -m json.tool | head -80
+bash scripts/smoke.sh http://127.0.0.1:18080
+```
 
-# 2. 真实扫描（约 5-10 秒）
+手工检查：
+
+```bash
+# 健康与系统状态
+curl -s http://127.0.0.1:18080/api/v1/health
+curl -s http://127.0.0.1:18080/api/v1/system | python3 -m json.tool | head -60
+
+# 网卡接口
+curl -s http://127.0.0.1:18080/api/v1/interfaces | python3 -m json.tool
+
+# 真实扫描
 curl -s -X POST http://127.0.0.1:18080/api/v1/scan \
-  -H 'Content-Type: application/json' -d '{"interface":"wlx30b49ec22c32"}' | python3 -m json.tool | head -60
-
-# 3. 端口扫描（本机 18080 端口应开放）
-curl -s -X POST http://127.0.0.1:18080/api/v1/portscan \
-  -H 'Content-Type: application/json' -d '{"target":"127.0.0.1","preset":"custom","ports":"18080"}' 
-
-# 4. 热点（SSID/密码自定）
-curl -s -X POST http://127.0.0.1:18080/api/v1/ap/start \
-  -H 'Content-Type: application/json' \
-  -d '{"interface":"wlx30b49ec22c32","ssid":"WTT-Test","password":"12345678","band":"2.4","channel":6}'
-curl -s http://127.0.0.1:18080/api/v1/ap
-curl -s -X POST http://127.0.0.1:18080/api/v1/ap/stop
-
-# 5. 钓鱼门户（开放热点 + 门户 http://192.168.12.1:80）
-curl -s -X POST http://127.0.0.1:18080/api/v1/phishing/start \
-  -H 'Content-Type: application/json' \
-  -d '{"interface":"wlx30b49ec22c32","ssid":"Free_WiFi","band":"2.4","channel":6,"template":"wifi-auth"}'
-curl -s http://192.168.12.1/ | head -5
-curl -s -X POST -d 'password=test1234' http://192.168.12.1/submit | head -3
-curl -s http://127.0.0.1:18080/api/v1/phishing
-curl -s -X POST http://127.0.0.1:18080/api/v1/phishing/stop
-
-# 6. FragAttacks VM
-curl -s -X POST http://127.0.0.1:18080/api/v1/fragattacks/vm/start
-curl -s http://127.0.0.1:18080/api/v1/fragattacks/status
-curl -s http://127.0.0.1:18080/api/v1/fragattacks/interfaces
-curl -s -X POST http://127.0.0.1:18080/api/v1/fragattacks/vm/stop
+  -H 'Content-Type: application/json' -d '{"interface":"wlx004bf368a52a"}'
 ```
 
-## 6. 端口与冲突
+浏览器访问 `http://192.168.100.247:18080`（桌面端 Chromium/Firefox），依次验证概览、扫描与认证检测、热点管理、Wi-Fi 钓鱼、DeAuth、握手抓包与破解、明文检测、端口扫描、Wi-Fi DoS 测试、任务中心、系统与工具链。
 
-- `18080/tcp`：Web/API（`WIFI_LISTEN` 可改）
-- `192.168.12.1:53/udp,tcp`：dnsmasq 热点 DNS（`bind-interfaces` + 指定 `listen-address`，不会占用 `127.0.0.53:53`，可与 systemd-resolved 共存）
-- `192.168.12.1:67/udp`：dnsmasq DHCP
-- `192.168.12.1:80/tcp`：钓鱼门户（仅热点运行时绑定；若宿主机已有服务占用 `0.0.0.0:80`，可设 `WIFI_PORTAL_PORT=8080` 并手动访问）
-- 若宿主机 `8080` 已被其它服务占用，不要选择 8080 作为 `WIFI_LISTEN`。
+## 6. 常用运维
 
-## 7. 常见问题
+```bash
+cd /home/emba/workspace/WIFI_Test_Tool
+docker compose -f deploy/docker/docker-compose.yml ps
+docker logs -f --tail 200 wifi-test-tool
+docker compose -f deploy/docker/docker-compose.yml restart
+docker compose -f deploy/docker/docker-compose.yml down        # 保留 wifi-data 卷
+docker volume rm wifi_test_tool_wifi-data                      # 清空抓包与上传字典（按需）
+```
+
+数据位置：
+
+- 抓包：`/data/captures`（下载/删除通过 API 或卷）
+- 上传字典：`/data/wordlists`
+- 热点/钓鱼运行时文件：`/run/wifi-test-tool/`（容器内临时目录）
+
+## 7. 故障排查
 
 | 现象 | 排查 |
 | --- | --- |
-| 页面显示后端离线 | `docker logs wifi-test-tool`；确认端口 18080 未被占用 |
-| `/api/v1/system` 无线接口为空 | USB 网卡未被宿主机驱动识别（`lsusb`、`ip -br link`、`dmesg`）；确认 container 映射了 `/dev/bus/usb` 且 `--privileged` |
-| 启动热点返回 409 “carries the default route” | 选中的是管理上行网卡；选择另一块无线网卡或勾选 force |
-| 启动热点失败，日志 `nl80211`/`channel` | 驱动不支持 AP 模式或信道；尝试 2.4GHz 信道 1/6/11；查看响应中的 `log_tail` |
-| DeAuth/抓包失败 `create monitor interface` | 驱动不支持新建 monitor VIF，或热点正占用同一 phy；先停止热点 |
-| 钓鱼门户 409 port in use | 宿主机 80 端口已被占用；设置 `WIFI_PORTAL_PORT=8080` 或停用占用服务 |
-| FragAttacks VM 显示 unavailable | 检查 compose 的 `devices: /dev/kvm`、`ls -l /dev/kvm`、镜像中 `/opt/fragattacks/fragattacks-vm.qcow2` 是否存在（构建时是否加载了 `fragattacks:1.0`） |
-| VM 启动失败且 serial 显示 kernel panic | 查看 `/api/v1/fragattacks/status` 的 `serial_tail`；确认构建阶段使用了完整的 legacy 根文件系统 |
-| VM 内无无线网卡 | 查看 `/api/v1/fragattacks/status` 的 `usb_devices` 与 `attached_usb`；确认网卡被 5.8 补丁驱动支持（见 FRAGATTACKS.md） |
-| 停止 VM 后宿主机网卡消失 | `/sys/bus/usb/drivers/<driver>/bind` 写入失败（sysfs 只读）；确认容器 `privileged: true`，或手动 `echo <busid> > /sys/bus/usb/drivers/<driver>/bind` |
+| 系统页没有无线网卡 | `docker logs wifi-test-tool` 查看是否有 `MediaTek 0e8d:2870 ... switching`；`lsusb` 应显示 `2c4e:0103`；确认宿主机 `iw dev` 能看到接口 |
+| MT7612U 显示 `0e8d:2870` / 卷标 `MERCURY` | 仍处于虚拟 CD-ROM 模式。容器需运行并挂载 `/dev/bus/usb`；也可手动执行 `usb_modeswitch -K -W -v 0e8d -p 2870` 或 `eject /dev/sr0` |
+| 扫描为空或报权限错误 | 容器需 `--privileged` 与 `--net=host`；确认不是选到了上行链路接口；`iw dev <iface> scan` 手动验证 |
+| 热点启动失败 | 查看 `/api/v1/ap` 的 `error`/`log_tail`；确认接口未被 NetworkManager 或残留 hostapd 占用；80 端口被占用时钓鱼门户启动会返回 409 |
+| DeAuth/注入失败 | 确认网卡驱动支持 monitor 与注入（MT7612U/rtl8814au 实测正常）；检查是否有残留 `wttmon*` 接口：`iw dev` |
+| 构建下载超时 | 使用 `WIFI_GO_MIRROR` / `WIFI_NODE_MIRROR` / `WIFI_NPM_REGISTRY` 指向国内镜像 |
+| 容器健康检查失败 | `docker logs --tail 100 wifi-test-tool`；确认 `/data` 卷与 `/run/wifi-test-tool` 可写 |

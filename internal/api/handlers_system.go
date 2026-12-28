@@ -34,7 +34,6 @@ func (s *Server) handleSystem(w http.ResponseWriter, r *http.Request) {
 	if apStatus.Clients == nil {
 		apStatus.Clients = []wifi.Client{}
 	}
-	fragStatus := s.frag.Status(ctx)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"version":               s.version,
 		"host":                  s.sys.HostInfo(),
@@ -44,7 +43,6 @@ func (s *Server) handleSystem(w http.ResponseWriter, r *http.Request) {
 		"tools":                 tools,
 		"ap":                    apStatus,
 		"phishing":              s.portal.Status(ctx),
-		"fragattacks":           fragStatus,
 	})
 }
 

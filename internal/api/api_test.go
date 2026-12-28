@@ -13,7 +13,6 @@ import (
 
 	"github.com/addxemmm/wifi-test-tool/internal/attack"
 	"github.com/addxemmm/wifi-test-tool/internal/config"
-	"github.com/addxemmm/wifi-test-tool/internal/fragattacks"
 	"github.com/addxemmm/wifi-test-tool/internal/job"
 	"github.com/addxemmm/wifi-test-tool/internal/sysop"
 	"github.com/addxemmm/wifi-test-tool/internal/system"
@@ -31,8 +30,6 @@ func newTestServer(t *testing.T) (*Server, *testutil.FakeRunner) {
 	cfg.UploadDir = filepath.Join(cfg.DataDir, "wordlists")
 	cfg.WordlistDirs = []string{cfg.UploadDir}
 	cfg.BuiltinWords = filepath.Join(dir, "common.txt")
-	cfg.FragVM.Enabled = "0"
-	cfg.FragVM.DefaultTimeout = 60 * time.Second
 	if err := cfg.EnsureDirs(); err != nil {
 		t.Fatal(err)
 	}
@@ -41,9 +38,8 @@ func newTestServer(t *testing.T) (*Server, *testutil.FakeRunner) {
 	ap := wifi.NewAPManager(cfg, runner)
 	portal := wifi.NewPortalManager(ap, cfg)
 	atk := attack.New(cfg, runner, jobs)
-	frag := fragattacks.NewManager(cfg.FragVM, runner, jobs)
 	sys := system.New(runner)
-	srv := New(cfg, "test-version", jobs, ap, portal, atk, frag, sys, runner)
+	srv := New(cfg, "test-version", jobs, ap, portal, atk, sys, runner)
 	return srv, runner
 }
 
@@ -148,7 +144,7 @@ func TestSystemAndStaticCatalogEndpoints(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &sys); err != nil {
 		t.Fatal(err)
 	}
-	for _, key := range []string{"version", "host", "interfaces", "tools", "ap", "fragattacks"} {
+	for _, key := range []string{"version", "host", "interfaces", "tools", "ap"} {
 		if _, ok := sys[key]; !ok {
 			t.Errorf("system response missing %q", key)
 		}
@@ -157,11 +153,6 @@ func TestSystemAndStaticCatalogEndpoints(t *testing.T) {
 	rec = doJSON(t, h, http.MethodGet, "/api/v1/dos/modes", nil, nil)
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "deauth_flood") {
 		t.Fatalf("dos modes = %d %s", rec.Code, rec.Body.String())
-	}
-
-	rec = doJSON(t, h, http.MethodGet, "/api/v1/fragattacks/catalog", nil, nil)
-	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "CVE-2020-24588") {
-		t.Fatalf("frag catalog = %d %s", rec.Code, rec.Body.String())
 	}
 
 	rec = doJSON(t, h, http.MethodGet, "/api/v1/phishing/templates", nil, nil)

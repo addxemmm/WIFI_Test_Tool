@@ -87,12 +87,5 @@ export const api = {
   job: (id) => request(`/jobs/${encodeURIComponent(id)}`),
   stopJob: (id) => request(`/jobs/${encodeURIComponent(id)}`, { method: 'DELETE' }),
 
-  fragCatalog: () => request('/fragattacks/catalog'),
-  fragStatus: () => request('/fragattacks/status'),
-  fragVMStart: () => request('/fragattacks/vm/start', { method: 'POST', body: {} }),
-  fragVMStop: () => request('/fragattacks/vm/stop', { method: 'POST', body: {} }),
-  fragInterfaces: () => request('/fragattacks/interfaces'),
-  fragRun: (cfg) => request('/fragattacks/run', { method: 'POST', body: cfg }),
-
   health: () => request('/health'),
 }

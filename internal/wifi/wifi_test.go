@@ -394,4 +394,3 @@ func TestProbeListWithSysfs(t *testing.T) {
 		t.Fatal("GetInterface accepted unknown interface")
 	}
 }
-

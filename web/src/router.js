@@ -8,7 +8,6 @@ import CrackView from './views/CrackView.vue'
 import PlaintextView from './views/PlaintextView.vue'
 import PortScanView from './views/PortScanView.vue'
 import DosView from './views/DosView.vue'
-import FragAttacksView from './views/FragAttacksView.vue'
 import JobsView from './views/JobsView.vue'
 import SystemView from './views/SystemView.vue'
 
@@ -74,13 +73,6 @@ export const routes = [
     meta: {
       title: ['Wi-Fi DoS 测试', 'DoS Toolkit'], group: ['安全验证', 'Validation'], nav: true,
       icon: 'M3 12h4l3-8 4 16 3-8h4',
-    },
-  },
-  {
-    path: '/fragattacks', name: 'fragattacks', component: FragAttacksView,
-    meta: {
-      title: ['FragAttacks 漏洞验证', 'FragAttacks CVE'], group: ['安全验证', 'Validation'], nav: true,
-      icon: 'M12 3 4 6v6c0 5 3.5 8 8 9 4.5-1 8-4 8-9V6l-8-3ZM9 12l2 2 4-5',
     },
   },
   {

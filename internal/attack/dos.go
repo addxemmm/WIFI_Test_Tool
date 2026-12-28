@@ -33,38 +33,38 @@ type DoSMode struct {
 var DoSModes = []DoSMode{
 	{
 		ID: "deauth_flood", Name: "DeAuth / Disassoc 泛洪", Tool: "mdk4 d",
-		Description:    "持续向目标 AP 或指定客户端发送 DeAuth/Disassociation 帧，使其断网（可按 BSSID/客户端限定范围）。",
-		AcceptsBSSID:   true, AcceptsClient: true, AcceptsSSID: true, AcceptsPPS: true,
+		Description:  "持续向目标 AP 或指定客户端发送 DeAuth/Disassociation 帧，使其断网（可按 BSSID/客户端限定范围）。",
+		AcceptsBSSID: true, AcceptsClient: true, AcceptsSSID: true, AcceptsPPS: true,
 	},
 	{
 		ID: "auth_flood", Name: "Authentication 泛洪", Tool: "mdk4 a",
-		Description:    "向 AP 发送大量认证帧，占用关联表/状态机资源，测试 AP 对认证洪泛的抵抗能力。",
-		AcceptsBSSID:   true, AcceptsPPS: true, DefaultPPS: 400,
+		Description:  "向 AP 发送大量认证帧，占用关联表/状态机资源，测试 AP 对认证洪泛的抵抗能力。",
+		AcceptsBSSID: true, AcceptsPPS: true, DefaultPPS: 400,
 	},
 	{
 		ID: "beacon_flood", Name: "Beacon 泛洪（伪造热点）", Tool: "mdk4 b",
-		Description:    "生成大量伪造 Beacon 帧（随机 SSID 或指定 SSID），测试客户端/扫描器抗干扰与漫游策略。",
-		AcceptsSSID:    true, AcceptsPPS: true, AcceptsChannel: true, DefaultPPS: 100,
+		Description: "生成大量伪造 Beacon 帧（随机 SSID 或指定 SSID），测试客户端/扫描器抗干扰与漫游策略。",
+		AcceptsSSID: true, AcceptsPPS: true, AcceptsChannel: true, DefaultPPS: 100,
 	},
 	{
 		ID: "probe_flood", Name: "Probe Request 泛洪", Tool: "mdk4 p",
-		Description:    "持续发送指定 SSID 的 Probe Request，测试 AP 对探测请求泛洪的响应能力。",
-		AcceptsBSSID:   true, AcceptsSSID: true, RequiresSSID: true, AcceptsPPS: true, DefaultPPS: 400,
+		Description:  "持续发送指定 SSID 的 Probe Request，测试 AP 对探测请求泛洪的响应能力。",
+		AcceptsBSSID: true, AcceptsSSID: true, RequiresSSID: true, AcceptsPPS: true, DefaultPPS: 400,
 	},
 	{
 		ID: "eapol_start", Name: "EAPOL Start 泛洪", Tool: "mdk4 e",
-		Description:    "向 WPA AP 注入大量 EAPOL-Start 帧，制造大量虚假认证会话，消耗 AP 会话资源。",
-		AcceptsBSSID:   true, RequiresBSSID: true, AcceptsPPS: true, DefaultPPS: 400,
+		Description:  "向 WPA AP 注入大量 EAPOL-Start 帧，制造大量虚假认证会话，消耗 AP 会话资源。",
+		AcceptsBSSID: true, RequiresBSSID: true, AcceptsPPS: true, DefaultPPS: 400,
 	},
 	{
 		ID: "eapol_logoff", Name: "EAPOL Logoff 泛洪", Tool: "mdk4 e -l",
-		Description:    "注入伪造的 EAPOL-Logoff 帧，使 WPA 客户端被强制下线。",
-		AcceptsBSSID:   true, RequiresBSSID: true, AcceptsPPS: true, DefaultPPS: 400,
+		Description:  "注入伪造的 EAPOL-Logoff 帧，使 WPA 客户端被强制下线。",
+		AcceptsBSSID: true, RequiresBSSID: true, AcceptsPPS: true, DefaultPPS: 400,
 	},
 	{
 		ID: "tkip_michael", Name: "TKIP Michael 计数器措施攻击", Tool: "mdk4 m -j",
-		Description:    "针对使用 TKIP 的 AP 触发 Michael 计数器措施，使 AP 停止转发约 60 秒（验证 TKIP 风险）。",
-		AcceptsBSSID:   true, RequiresBSSID: true, AcceptsPPS: true, DefaultPPS: 400,
+		Description:  "针对使用 TKIP 的 AP 触发 Michael 计数器措施，使 AP 停止转发约 60 秒（验证 TKIP 风险）。",
+		AcceptsBSSID: true, RequiresBSSID: true, AcceptsPPS: true, DefaultPPS: 400,
 	},
 }
 

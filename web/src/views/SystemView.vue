@@ -10,13 +10,12 @@ const error = ref('')
 
 const toolsByCategory = computed(() => {
   if (!data.value) return []
-  const order = ['core', 'attack', 'analysis', 'dos', 'vm']
+  const order = ['core', 'attack', 'analysis', 'dos']
   const labels = {
     core: ['基础组件', 'Core'],
     attack: ['攻击测试', 'Attack'],
     analysis: ['流量分析', 'Analysis'],
     dos: ['DoS 测试', 'DoS'],
-    vm: ['虚拟机', 'VM'],
   }
   const map = new Map()
   for (const tool of data.value.tools) {
@@ -91,7 +90,6 @@ onMounted(load)
           <div class="summary-item"><dt>{{ L('架构 / CPU', 'Arch / CPU') }}</dt><dd>{{ data.host.arch }} · {{ data.host.cpus }} cores</dd></div>
           <div class="summary-item"><dt>{{ L('内存', 'Memory') }}</dt><dd>{{ data.host.memory_mb ? data.host.memory_mb + ' MB' : '—' }}</dd></div>
           <div class="summary-item"><dt>{{ L('运行时长', 'Uptime') }}</dt><dd>{{ fmtUptime(data.host.uptime_sec) }}</dd></div>
-          <div class="summary-item"><dt>KVM</dt><dd :class="data.host.kvm_usable ? 'success-text' : 'danger-text'">{{ data.host.kvm_device ? (data.host.kvm_usable ? L('可用', 'usable') : L('无权限', 'no access')) : L('无设备', 'absent') }}</dd></div>
           <div class="summary-item"><dt>Go</dt><dd class="mono">{{ data.host.go_version }}</dd></div>
         </dl>
       </div>
@@ -165,18 +163,17 @@ onMounted(load)
         <div class="card card-pad">
           <div class="card-head">
             <div>
-              <h2>{{ L('FragAttacks 虚拟机', 'FragAttacks VM') }}</h2>
-              <p>{{ L('QEMU/KVM 内嵌验证环境', 'Embedded QEMU/KVM verification environment') }}</p>
+              <h2>{{ L('运行模式与存储', 'Runtime mode & storage') }}</h2>
+              <p>{{ L('普通 Docker 容器，无数据库与无状态设计', 'Plain Docker container, stateless without a database') }}</p>
             </div>
-            <span class="badge" :class="data.fragattacks.state === 'running' ? 'success' : data.fragattacks.state === 'unavailable' ? 'warning' : 'neutral'">{{ data.fragattacks.state }}</span>
+            <span class="badge success">{{ L('无状态', 'Stateless') }}</span>
           </div>
           <dl class="summary-list">
-            <div class="summary-item"><dt>{{ L('可用性', 'Available') }}</dt><dd>{{ data.fragattacks.available ? L('可用', 'Yes') : L('不可用', 'No') }}</dd></div>
-            <div class="summary-item"><dt>{{ L('磁盘镜像', 'Disk image') }}</dt><dd>{{ data.fragattacks.disk_bytes ? (data.fragattacks.disk_bytes / 1024 / 1024).toFixed(1) + ' MB' : '—' }}</dd></div>
-            <div class="summary-item"><dt>{{ L('Agent', 'Agent') }}</dt><dd class="mono">{{ data.fragattacks.agent_reachable ? 'v' + (data.fragattacks.agent_version || '?') : '—' }}</dd></div>
-            <div class="summary-item"><dt>{{ L('内核', 'Kernel') }}</dt><dd class="mono">{{ data.fragattacks.kernel || '—' }}</dd></div>
+            <div class="summary-item"><dt>{{ L('运行方式', 'Runtime') }}</dt><dd>{{ L('单容器 · 共享宿主机内核', 'Single container · stock host kernel') }}</dd></div>
+            <div class="summary-item"><dt>{{ L('状态存储', 'State') }}</dt><dd>{{ L('内存（任务、热点、门户提交）', 'Memory (jobs, hotspot, portal)') }}</dd></div>
+            <div class="summary-item"><dt>{{ L('持久化', 'Persistence') }}</dt><dd class="mono">/data (captures, wordlists)</dd></div>
+            <div class="summary-item"><dt>{{ L('工具调用', 'Tool execution') }}</dt><dd>{{ L('Go 子进程直连（无 docker exec）', 'Direct subprocesses from Go') }}</dd></div>
           </dl>
-          <p v-if="data.fragattacks.reason" class="muted small mt">{{ data.fragattacks.reason }}</p>
         </div>
       </div>
 

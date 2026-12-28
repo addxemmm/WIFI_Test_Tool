@@ -13,8 +13,7 @@
 | 400 | 参数校验失败（`ValidationError`） |
 | 403 | 跨站写请求被拦截 |
 | 404 | 资源/接口不存在 |
-| 409 | 资源冲突：热点占用网卡、接口 busy、VM 启动失败等 |
-| 501 | 当前环境不支持（如缺少 `/dev/kvm`、VM 镜像） |
+| 409 | 资源冲突：热点占用网卡、接口 busy 等 |
 | 500 | 内部错误或外部工具执行失败 |
 
 所有后台任务接口返回 `202` + 任务快照：
@@ -32,7 +31,7 @@
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
 | GET | `/health` | `{status:"ok",version,time}` |
-| GET | `/system` | 版本、主机信息、无线接口、USB 网卡、工具链、热点/钓鱼/VM 状态 |
+| GET | `/system` | 版本、主机信息、无线接口、USB 网卡、工具链、热点/钓鱼状态 |
 | GET | `/interfaces` | `{interfaces:[...], recommended}`；接口含 mac/phy/type/driver/usb/ipv4/state/is_uplink |
 | GET | `/tools` | 工具可用性与版本（缓存 20s） |
 
@@ -219,42 +218,13 @@
 | `eapol_logoff` | `mdk4 <mon> e -l -t bssid [-s pps]`（需 BSSID） |
 | `tkip_michael` | `mdk4 <mon> m -j -t bssid [-s pps]`（需 BSSID） |
 
-`duration_sec` 5-600；到期任务状态为 `succeeded` 并写入 `timed_out` 含义的结果字段。热点正在占用同一接口时返回 409。
+`duration_sec` 5-600；到期任务状态为 `succeeded` 且结果标注 `terminated_by_timeout`。热点正在占用同一接口时返回 409。
 
 ## 任务
 
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
-| GET | `/jobs?kind=` | 任务列表（新→旧） |
+| GET | `/jobs?kind=` | 任务列表（新→旧）；kind：`deauth | handshake | crack | plaintext | dos` |
 | GET | `/jobs/{id}` | 任务快照 |
-| GET | `/jobs/{id}/log?offset=N` | `{offset,next_offset,chunk,status,job}` 增量日志 |
-| DELETE | `/jobs/{id}` | 请求取消任务（进程组终止 + 清理 monitor/USB） |
-
-## FragAttacks
-
-| 方法 | 路径 | 说明 |
-| --- | --- | --- |
-| GET | `/fragattacks/catalog` | 9 条 CVE 用例 + 默认超时 |
-| GET | `/fragattacks/status` | VM 可用性、状态、KVM、磁盘大小、Agent 内核/版本、USB 设备与直通列表 |
-| POST | `/fragattacks/vm/start` | 启动 VM 并等待 Agent 就绪（最长约 90s；失败返回 409 + `status`） |
-| POST | `/fragattacks/vm/stop` | 停止 VM 并恢复 USB 驱动绑定 |
-| GET | `/fragattacks/interfaces` | VM 内无线接口列表 |
-| POST | `/fragattacks/run` | 启动验证任务（202 + job） |
-
-`POST /fragattacks/run`：
-
-```json
-{
-  "case_id": "CVE-2020-26147", "interface": "wlx...", "mode": "sta",
-  "command": "ping I,E,P", "ssid": "TargetAP", "psk": "12345678", "timeout_sec": 180
-}
-```
-
-- `mode`: `ap`（工具作为热点 `testnetwork/abcdefgh`，测试客户端设备）或 `sta`（工具连接 `ssid/psk`，测试 AP/热点）。`ap` 模式忽略 `ssid/psk`。
-- `case_id` 可省略，此时必须提供 `command`；`command` 首 token 为命令名，其余 token 仅允许 `[A-Za-z0-9_,.\-]`。
-- 任务结果含 `verdict: {code, vulnerable?, summary, environment_warning?}`：
-  - `vulnerable`：日志出现 `TEST COMPLETED SUCCESSFULLY`（测试不通过）
-  - `not_vulnerable`：日志出现 `Test timed out!`（测试通过）
-  - `ap_ready`：出现 `AP-ENABLED`，等待客户端连接
-  - `environment_warning`：出现 `You are not running patched drivers`
-  - `pending` / `inconclusive`
+| GET | `/jobs/{id}/log?offset=N` | `{offset,next_offset,chunk,status,job}` 增量日志（已去除 ANSI 转义与控制字符） |
+| DELETE | `/jobs/{id}` | 请求取消任务（进程组终止 + 清理 monitor 接口） |
