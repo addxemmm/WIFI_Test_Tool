@@ -8,7 +8,7 @@
 
 | 类别 | 测试点 | 工具内实现 | 主要产出 / 证据 | 对应合规用例 |
 | --- | --- | --- | --- | --- |
-| 接入认证与加密 | 开放网络 / WEP / WPA1 / TKIP 识别与评级 | 热点扫描解析 RSN/WPA IE，`fail`/`warn` 分级 | 逐热点安全评估 + 发现 + 整改建议 | `WIFI_COMP_001` |
+| 接入认证与加密 | 开放网络 / WEP / WPA1 / TKIP 识别与评级 | 热点扫描解析 RSN/WPA IE（含 `group_mgmt_cipher` BIP、Wi-Fi 6E/7），`fail`/`warn` 分级 | 逐热点安全评估 + 发现 + 整改建议 | `WIFI_COMP_001` |
 | 接入认证与加密 | WPA2-PSK / WPA3-SAE / OWE / Enterprise 识别 | 扫描解析 `auth_suites` 与加密套件 | 协议标签、能力字段、扫描结果 JSON | `WIFI_COMP_001` |
 | 接入认证与加密 | WPA3 过渡模式（PSK+SAE 共存）风险识别 | 识别 `PSK+SAE` 混合模式，给出 `wpa3_transition` 发现 | 逐热点与扫描级发现 | `WIFI_COMP_001` |
 | 接入认证与加密 | 隐藏 SSID 与弱混淆识别 | 扫描解析空 SSID 信标并提示风险 | `hidden_ssid_present` 发现 | `WIFI_COMP_001` |
@@ -22,11 +22,11 @@
 | 无线接入面 | 客户端定向 Probe / PNL 泄露 / 随机 MAC | WIDS 统计 Probe Request、定向 SSID 列表、随机 MAC 客户端 | 客户端列表、`probe_ssid_leak` 发现 | `WIFI_COMP_009` |
 | 无线接入面 | 开放 AP 发现 | WIDS 与 PCAP 802.11 分析识别无加密 AP | `open_ap_present` 发现 | `WIFI_COMP_001` |
 | 无线接入面 | mdk4 抗 DoS 验证 | 7 种模式：Deauth、Auth、Beacon、Probe、EAPOL Start、EAPOL Logoff、TKIP Michael；限时自动停止 | 任务日志、模式参数、结果快照 | 支撑 `WIFI_COMP_003` |
-| 口令与凭证 | 握手捕获与离线字典破解 | 握手抓包（EAPOL 1–4 检测、自动 DeAuth 辅助）+ aircrack-ng 流式破解 | 抓包文件、EAPOL 消息、密码结果/未找到结论、进度日志 | `WIFI_COMP_002`（人工核查配合） |
+| 口令与凭证 | 握手捕获与离线字典破解 | 握手抓包（EAPOL 1–4 检测、可破解 `{1,2}`/`{2,3}` 配对判定、自动 DeAuth 辅助）+ aircrack-ng 流式破解 | 抓包文件、EAPOL 消息、密码结果/未找到结论、进度日志 | `WIFI_COMP_002`（人工核查配合） |
 | 口令与凭证 | 弱口令规则扩展验证 | 对字典词条生成大小写、leet、0–999 数字后缀、1990–2026 年份与常见特殊后缀变体；内置 370 词约 146 万候选（上限 300 万） | 扩展候选数、字典标签、破解结果、临时文件自动清理 | `WIFI_COMP_002` |
 | 口令与凭证 | 自定义口令测试 | 上传字典或提交自定义密码列表（仅写临时文件，任务结束删除） | 字典列表、破解结果 | `WIFI_COMP_002` |
 | 流量机密性 | 实时明文流量检测 | 在指定接口/热点抓包，分析明文 HTTP 请求、Basic 凭据、FTP/Telnet/POP/IMAP/SMTP | 抓包文件、HTTP 请求列表、明文凭据、协议统计、风险 | `WIFI_COMP_004` |
-| 流量机密性 | 离线 PCAP 分析 | 上传或选择已有抓包，分析协议分布、明文 HTTP/凭据/遗留协议、TLS 版本与密码套件、802.11 统计 | SHA-256、协议/帧统计、发现、风险、JSON 导出 | `WIFI_COMP_004` |
+| 流量机密性 | 离线 PCAP 分析 | 上传或选择已有抓包，分析协议分布、IPv4/IPv6 明文 HTTP/凭据/遗留协议（含 MQTT）、仅基于 `ServerHello` 的 TLS 协商版本/密码套件、802.11 统计 | SHA-256、协议/帧统计、发现、风险、JSON 导出 | `WIFI_COMP_004` |
 | 流量机密性 | 弱 TLS 版本与弱密码套件识别 | PCAP 分析解析 TLS ServerHello 版本与套件，判定 SSLv3/TLS 1.0/1.1 或 RC4/3DES 等弱项 | TLS 版本/套件统计、`weak_tls` 发现 | `WIFI_COMP_004` |
 | 流量完整性 | 业务报文完整性保护核查 | 人工核查清单 + PCAP 证据（协议类型、抓包文件上传）；模板覆盖 AEAD/HMAC/签名/篡改拒收与日志 | 核查清单、结论、人工证据 | `WIFI_COMP_005` |
 | 流量防重放 | 业务报文防重放核查 | 人工核查清单 + 抓包证据；模板覆盖 Nonce/随机数/序列号/时间窗/重放日志 | 核查清单、结论、人工证据 | `WIFI_COMP_006` |
@@ -43,14 +43,14 @@
 2. **受控环境准备**：使用“热点管理”创建测试 AP；如需验证客户端行为，使用“Wi-Fi 钓鱼测试”启动同名开放热点与 Captive Portal。
 3. **主动验证**：按授权选择 DeAuth 泛洪、mdk4 DoS、握手抓包与离线破解、端口扫描等模块；所有长耗时操作在任务中心可查看实时日志与结果，并支持取消。
 4. **被动监测与流量分析**：使用 WIDS 对无线管理帧异常进行被动监听；使用明文传输检测或 PCAP 流量分析评估机密性与协议风险。
-5. **合规归档**：在“安全合规评估”中创建任务，执行自动评估、完成人工核查并上传证据，导出 Markdown 报告与 ZIP 证据包。
+5. **合规归档**：在“安全合规评估”中创建任务，执行单项或“一键批量自动评估”、完成人工核查并上传证据，预览 Markdown 报告并导出 ZIP 证据包；评估元数据与证据均持久化在 `/data/evidence` 卷中。
 
 ## 3. 产出与证据
 
-- **抓包文件**：保存在 `/data/captures`，支持下载与删除；包含握手抓包（`hs-*.cap`）、明文抓包（`plain-*.pcap`）、WIDS 抓包（`wids-*.pcap`）与上传 PCAP（`up-*.pcap`）。
-- **自动证据 JSON**：合规自动评估生成 `auto-<caseID>-<timestamp>.json`，包含输入参数、结果摘要、逐项判定与发现。
+- **抓包文件**：保存在 `/data/captures`，支持下载与删除；包含握手抓包（`hs-*.cap`）、明文抓包（`plain-*.pcap`）、WIDS 抓包（`wids-*.pcap`）与上传 PCAP（`up-<YYYYMMDD-HHMMSS>-<8hex>-<base><ext>`）。
+- **自动证据 JSON**：合规自动评估生成 `auto-<caseID>-<timestamp>.json`，包含输入参数、结果摘要、逐项判定与发现；评估元数据原子持久化到 `/data/evidence/<id>/assessment.json` 并在容器重启后重新加载（任务历史、热点/门户会话与钓鱼提交仍为内存态）。
 - **人工证据**：配置文件导出、拓扑/规则导出、截图、SBOM、厂商补丁证明等，最大 32 MiB/文件，自动计算 SHA-256。
-- **报告**：Markdown 评估报告与 ZIP 证据包（元数据、证据、报告、`sha256sums.txt`），详见 [COMPLIANCE.md](COMPLIANCE.md)。
+- **报告**：Markdown 评估报告与 ZIP 证据包（元数据、`02_evidence/<caseID>/<evID>_<filename>`、报告、`sha256sums.txt`），详见 [COMPLIANCE.md](COMPLIANCE.md)。
 
 ## 4. 能力边界
 

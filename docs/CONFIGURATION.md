@@ -20,7 +20,8 @@ docker compose -f deploy/docker/docker-compose.yml --env-file .env up -d
 
 | 变量 | 默认值 | 说明 |
 | --- | --- | --- |
-| `WIFI_LISTEN` | `0.0.0.0:18080` | Web/API 监听地址；修改端口后访问地址随之变化 |
+| `WIFI_LISTEN` | `0.0.0.0:18080` | Web/API 监听地址；修改端口后访问地址与 Docker `HEALTHCHECK` 端口随之变化 |
+| `WIFI_API_TOKEN` | 空（不鉴权） | 可选 API 令牌；非空时除 `GET /api/v1/health` 外所有 `/api/v1` 请求需携带 `Authorization: Bearer <token>` 或 `X-API-Key: <token>`，否则返回 401 |
 | `WIFI_DATA_DIR` | `/data` | 持久化数据根目录 |
 | `WIFI_CAPTURES_DIR` | `<WIFI_DATA_DIR>/captures` | 抓包保存目录（握手、明文、WIDS、上传 PCAP） |
 | `WIFI_EVIDENCE_DIR` | `<WIFI_DATA_DIR>/evidence` | 合规证据文件目录 |
@@ -29,14 +30,16 @@ docker compose -f deploy/docker/docker-compose.yml --env-file .env up -d
 | `WIFI_BUILTIN_WORDLIST` | `/usr/share/wifi-test-tool/wordlists/common-wifi.txt` | 内置弱口令字典路径（规则扩展的基词表） |
 | `WIFI_RUN_DIR` | `/run/wifi-test-tool` | 运行期临时目录（热点配置、自定义密码临时文件、扩展字典等） |
 | `WIFI_TOOLS_DIR` | `/usr/share/wifi-test-tool` | 内置资源目录 |
-| `WIFI_AP_IP` | `192.168.12.1` | 热点网关与钓鱼门户绑定 IP |
-| `WIFI_AP_DHCP_START` | `192.168.12.10` | 热点 DHCP 地址池起始 |
-| `WIFI_AP_DHCP_END` | `192.168.12.200` | 热点 DHCP 地址池结束 |
+| `WIFI_AP_IP` | `192.168.12.1` | 热点网关与钓鱼门户绑定 IP（非 IPv4 时回退默认值） |
+| `WIFI_AP_DHCP_START` | 由 `WIFI_AP_IP` 自动派生为 `<ap_prefix>.10`（默认 `192.168.12.10`） | 热点 DHCP 地址池起始 |
+| `WIFI_AP_DHCP_END` | 由 `WIFI_AP_IP` 自动派生为 `<ap_prefix>.200`（默认 `192.168.12.200`） | 热点 DHCP 地址池结束 |
 | `WIFI_PORTAL_PORT` | `80` | 钓鱼门户 HTTP 端口 |
 | `WIFI_HOSTAPD` | `hostapd` | hostapd 可执行文件路径 |
 | `WIFI_DNSMASQ` | `dnsmasq` | dnsmasq 可执行文件路径 |
 | `WIFI_HOSTAPD_CLI` | `hostapd_cli` | hostapd_cli 可执行文件路径 |
 | `TZ` | `Asia/Shanghai` | 容器时区（影响任务时间、报告时间戳） |
+
+> 未显式设置 `WIFI_AP_DHCP_START` / `WIFI_AP_DHCP_END` 时，DHCP 地址池会按 `WIFI_AP_IP` 的 `/24` 前缀自动派生为 `<prefix>.10`–`<prefix>.200`（例如 `192.168.12.1` 对应 `192.168.12.10`–`192.168.12.200`）。
 
 修改热点网段（`WIFI_AP_IP` / DHCP 范围）时，请确保：
 
@@ -81,23 +84,24 @@ WIFI_NPM_REGISTRY=https://registry.npmmirror.com
 无线接口限制：
 
 - 需要宿主机原生驱动支持 `nl80211`、managed/monitor/AP 模式与帧注入。
-- 默认路由上行接口在热点启动时受保护：需要显式 `force=true` 才能占用，Web 界面对需要独占射频的操作不提供上行接口选项。
-- 任务运行期间会在同一 phy 上创建临时 monitor 接口（`wttmonN`），任务结束自动删除；同一接口被热点/钓鱼/其他任务占用时返回 409。
+- 默认路由上行接口统一受 `RejectIfUplink` 保护：热点、DeAuth、握手抓包、DoS、WIDS 默认拒绝占用并返回 409，需显式 `force=true` 才能覆盖；Web 界面默认隐藏上行接口，需勾选覆盖选项后才允许选择。
+- 进程级 per-PHY 独占租约（`ReservePHY`）覆盖扫描、monitor 任务（DeAuth/握手/DoS/WIDS）、热点与钓鱼门户；冲突返回 409 并在 `GET /api/v1/interfaces` 的 `busy_by` 中显示当前所有者。
+- 任务运行期间会在同一 phy 上创建临时 monitor 接口（`wttmonN`），任务结束自动删除并释放 PHY 租约；同一接口被热点/钓鱼/其他任务占用时返回 409。
 
 ## 5. 上传与资源限制
 
 | 项目 | 限制 | 说明 |
 | --- | --- | --- |
-| 抓包文件 | 64 MiB | `POST /captures` 相关上传/PCAP 上传（`.pcap/.pcapng/.cap`） |
+| 抓包文件 | 64 MiB | `POST /analysis/pcap/upload` 上传（`.pcap/.pcapng/.cap`）；空文件与超限上传被拒绝 |
 | 字典文件 | 64 MiB / 字典，自定义密码 4 MiB | 字典上传（multipart 或 JSON `content`） |
 | 自定义密码 | 4 MiB | `POST /crack` 的 `words` 字段 |
 | 合规证据文件 | 32 MiB / 文件 | 合规证据上传接口 |
 | 规则扩展候选 | 最多 3,000,000 条 | 内置 370 词词典约生成 1,456,896 条候选 |
 | 端口扫描 | 最多 2048 个端口 | 自定义端口列表/区间合并去重后限制 |
 | 内存任务 | 最多保留 100 个任务 | 超出后淘汰最旧任务 |
-| 合规评估 | 最多保留 100 个评估 | 仅元数据在内存，证据文件在磁盘 |
+| 合规评估 | 最多保留 100 个评估 | 元数据原子持久化到 `/data/evidence/<id>/assessment.json` 并在重启后重载，证据文件在磁盘 |
 | 钓鱼提交 | 每个门户会话最多 200 条 | 仅内存，重启/下次启动清空 |
-| 抓包 HTTP 请求样本 | 最多 100 条（`http_requests_truncated` 标记截断） | 明文/PCAP 分析结果 |
+| 抓包 HTTP 请求样本 | 最多 200 条（`http_requests_truncated` 标记截断） | 明文/PCAP 分析结果；明文凭据最多 100 条 |
 
 ## 6. 数据与持久化
 
@@ -105,9 +109,9 @@ WIFI_NPM_REGISTRY=https://registry.npmmirror.com
 | --- | --- | --- |
 | `/data/captures` | `hs-*.cap`、`plain-*.pcap`、`wids-*.pcap`、`up-*.pcap`、`fieldtest.pcap` 等 | 保留 |
 | `/data/wordlists` | 用户上传字典（内置字典位于镜像 `/usr/share/wifi-test-tool/wordlists/`） | 保留 |
-| `/data/evidence` | `<assessment-id>/` 下的自动与人工证据 | 保留（评估元数据重启后清空） |
+| `/data/evidence` | `<assessment-id>/assessment.json` 元数据与自动/人工证据 | 保留并在重启后重新加载评估 |
 | `/run/wifi-test-tool` | 热点/门户运行配置、临时字典 | 容器重建后清空 |
-| 进程内存 | 任务历史、热点/钓鱼会话、钓鱼提交、合规评估元数据、系统信息缓存 | 清空 |
+| 进程内存 | 任务历史、热点/钓鱼会话、钓鱼提交、系统信息缓存 | 清空 |
 
 备份建议：
 
@@ -122,13 +126,13 @@ docker exec wifi-test-tool tar czf - -C /data captures evidence wordlists > wifi
 
 清理建议：
 
-- 通过 API（`DELETE /api/v1/captures/{name}`、`DELETE /api/v1/wordlists/{name}`、`DELETE /api/v1/compliance/assessments/{id}`）删除不再需要的数据。
-- 直接清理容器内 `/data/captures` 或 `/data/evidence` 后，建议重启容器以同步内存状态（评估元数据重启后清空，已删除评估的目录不会自动重建）。
+- 通过 API（`DELETE /api/v1/captures/{name}`、`DELETE /api/v1/wordlists/{name}`、`DELETE /api/v1/compliance/assessments/{id}`）删除不再需要的数据（删除评估时会同步清理其 `<id>/` 证据目录与 `assessment.json`）。
+- 不建议在运行中直接删除 `/data/evidence/<id>/assessment.json`；如需清理证据文件，通过评估删除接口或先停止容器后操作，重启后评估元数据会从磁盘重新加载。
 - 删除命名卷：`docker compose -f deploy/docker/docker-compose.yml down -v`（会同时删除抓包、字典与证据，请先备份）。
 
 ## 7. 配置校验清单
 
 - `docker compose -f deploy/docker/docker-compose.yml --env-file .env config` 检查 Compose 展开结果。
-- 启动后访问 `/api/v1/system` 确认接口、驱动、工具链（12 项）状态正常。
-- 修改 `WIFI_LISTEN` 后同步调整健康检查、反向代理与防火墙规则。
-- 如需跨网访问，请在反向代理层启用 HTTPS 与认证；不要直接将无鉴权的 `18080` 暴露到公网。
+- 启动后访问 `/api/v1/system` 或 `/api/v1/tools` 确认接口、驱动、工具链（14 项，含 `iptables`、`usb_modeswitch`）状态正常。
+- 修改 `WIFI_LISTEN` 后同步调整反向代理与防火墙规则；镜像内 Docker `HEALTHCHECK` 会自动从 `WIFI_LISTEN` 解析端口。
+- 如需跨网访问，请在反向代理层启用 HTTPS 与认证；内网隔离环境可按需设置 `WIFI_API_TOKEN`，但不要直接将无鉴权的 `18080` 暴露到公网。

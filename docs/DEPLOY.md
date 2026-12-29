@@ -20,7 +20,7 @@ lsusb | grep -Ei '2c4e:0103|2357:0106|0e8d:2870'
 
 MediaTek MT7612U 冷插时可能先以虚拟 CD-ROM 出现（USB ID `0e8d:2870`，卷标 `MERCURY`），需要切换到 Wi-Fi 模式（`2c4e:0103`）。
 
-- **容器自动处理**：`deploy/docker/entrypoint.sh` 每 2 秒检查 `/sys/bus/usb/devices`，发现 `0e8d:2870` 时通过 `/dev/bus/usb` 执行 `usb_modeswitch -K -W -v 0e8d -p 2870`；宿主机无需安装 `usb-modeswitch` 或 udev 规则。
+- **容器自动处理**：`deploy/docker/entrypoint.sh` 每 2 秒轮询 `/sys/bus/usb/devices`，发现 `0e8d:2870` 时通过 `/dev/bus/usb` 执行 `usb_modeswitch -K -W -v 0e8d -p 2870`；每个设备最多重试 5 次，间隔按 `2, 4, 8, 16, 60` 秒指数退避，耗尽后只记录一次放弃日志；设备离开存储模式后重置重试状态，收到 `TERM`/`INT` 时可干净中断轮询。宿主机无需安装 `usb-modeswitch` 或 udev 规则。
 - **手动兜底**：
 
 ```bash
@@ -30,6 +30,20 @@ ip -br link | grep wlx
 ```
 
 ## 3. 构建与启动
+
+### 一键安装部署（推荐）
+
+```bash
+# 使用默认官方源并自动运行冒烟验证
+bash scripts/install.sh
+
+# 国内镜像源 + 自定义端口 + 开启可选 API 令牌鉴权
+bash scripts/install.sh --mirror cn --port 18080 --token "<strong-random-token>"
+```
+
+脚本支持 `--mirror cn|official`、`--port <1-65535>`、`--token <secret>`、`--no-smoke`、`--force-env`（也可通过 `make install` 执行）。脚本会自动检查 Docker/Compose 与无线网卡、生成权限为 `600` 的 `.env`（已有则保留）、构建启动容器、等待健康检查通过并调用 `scripts/smoke.sh`（若配置了 `WIFI_API_TOKEN`，冒烟脚本会自动校验 401 拦截与 Bearer 鉴权请求）。
+
+### 手动 Docker Compose 部署
 
 在仓库根目录执行：
 
@@ -56,11 +70,12 @@ Compose 运行参数：
 - `init: true`：回收子进程并转发信号；`stop_grace_period: 25s` 等待热点/门户与 HTTP 服务优雅退出。
 - `/dev/bus/usb:/dev/bus/usb`：MT7612U 模式切换。
 - `wifi-data:/data`：抓包、上传字典与合规证据。
-- 内置健康检查：每 15 秒探测 `http://127.0.0.1:<WIFI_LISTEN 端口>/api/v1/health`，`docker ps` 可查看 `healthy` 状态。
+- 内置健康检查：每 15 秒探测 `http://127.0.0.1:<WIFI_LISTEN 端口>/api/v1/health`（端口从运行时 `WIFI_LISTEN` 动态解析，默认 `18080`），`docker ps` 可查看 `healthy` 状态。
 
 常用 Make 目标（在仓库根目录执行）：
 
 ```bash
+make install     # 调用 scripts/install.sh 一键安装启动
 make docker      # 构建镜像（透传 .env）
 make up          # 构建并启动（docker compose up -d --build）
 make down        # 停止并移除容器（保留 wifi-data 卷）
@@ -75,7 +90,7 @@ bash scripts/smoke.sh http://127.0.0.1:18080
 docker ps --filter name=wifi-test-tool
 ```
 
-`smoke.sh` 检查健康状态、系统信息与工具链、DoS 模式、钓鱼模板、合规模板与前端入口，不会触发主动无线测试。
+`smoke.sh` 不触发任何主动无线测试，但会创建一个临时合规评估并自动删除；若环境变量中设置了 `WIFI_API_TOKEN`，脚本会额外校验未认证请求返回 401 并携带 Bearer 令牌执行后续请求。检查内容包括：健康状态；系统信息；6 项核心工具（`iw`、`hostapd`、`dnsmasq`、`tshark`、`aircrack-ng`、`mdk4`）可用性；DoS 模式与钓鱼/合规模板；核心只读接口返回 JSON（含 `/api/v1/interfaces` 的 `interfaces` 数组）；未知 API 返回 404 JSON；跨源写请求返回 403；API 参数校验 400；前端入口与 SPA 回退；构建产物 `/assets/*.js` 返回 200 且带 `ETag`、条件请求返回 304；缺失 `/assets/*` 返回 404；以及合规创建 → SBOM 自动评估 → 报告 → ZIP 导出 → 删除的完整往返（失败时也通过 `trap` 清理临时评估）。
 
 手工验证：
 
@@ -134,12 +149,13 @@ python3 scripts/deploy_to_remote.py \
 | `--password` / `WIFI_REMOTE_PASSWORD` | SSH 密码（使用密钥或 agent 时可省略） |
 | `--key` / `WIFI_REMOTE_KEY` | SSH 私钥路径（可选；不提供密码与密钥时尝试 SSH agent/默认密钥） |
 | `--remote-dir` / `WIFI_REMOTE_DIR` | 远程部署目录，默认 `/opt/wifi-test-tool` |
-| `--base-url` / `WIFI_REMOTE_BASE_URL` | 远端健康检查与冒烟测试基础地址，默认 `http://127.0.0.1:18080` |
+| `--base-url` / `WIFI_REMOTE_BASE_URL` | 远端健康检查与冒烟测试基础地址；默认取 `WIFI_LISTEN` 的端口（未设置时为 `18080`），即 `http://127.0.0.1:<port>` |
+| `--known-hosts` / `WIFI_REMOTE_KNOWN_HOSTS` | 可选 `known_hosts` 文件；提供时加载系统与指定主机密钥并启用 `RejectPolicy` 严格校验，省略时保持接受未知主机密钥的默认行为 |
 | `--no-build` | 跳过 `docker compose build`，仅同步源码并可选启动 |
-| `--up` | 启动/重建容器并等待 `/api/v1/health` 返回 `ok` |
+| `--up` | 启动/重建容器，打印 `docker compose ps` 并等待 `/api/v1/health` 返回 `ok` |
 | `--smoke` | 服务就绪后执行远端 `scripts/smoke.sh` |
 
-远程主机需要预先安装 Docker、Compose v2，并具备已接入的无线网卡。脚本会透传本地已导出的 `WIFI_*` 构建/运行变量（如 `WIFI_GO_MIRROR`、`WIFI_NODE_MIRROR`、`WIFI_NPM_REGISTRY`、`WIFI_LISTEN`、`WIFI_AP_IP`、`WIFI_PORTAL_PORT`、`TZ`、`WIFI_IMAGE` 等）到远端 Compose；未导出的变量使用远端环境或默认值。脚本不会打包本地 `.env`，避免密钥上传。
+远程主机需要预先安装 Docker、Compose v2，并具备已接入的无线网卡。脚本会透传本地已导出的 `WIFI_*` 构建/运行变量（`WIFI_GO_MIRROR`、`WIFI_NODE_MIRROR`、`WIFI_NPM_REGISTRY`、`WIFI_UBUNTU_IMAGE`、`WIFI_GO_VERSION`、`WIFI_NODE_VERSION`、`WIFI_IMAGE`、`WIFI_VERSION`、`WIFI_REVISION`、`WIFI_LISTEN`、`WIFI_API_TOKEN`、`WIFI_AP_IP`、`WIFI_AP_DHCP_START`、`WIFI_AP_DHCP_END`、`WIFI_PORTAL_PORT`、`TZ`、`WIFI_DATA_DIR`、`WIFI_CAPTURES_DIR`、`WIFI_EVIDENCE_DIR`、`WIFI_RUN_DIR`）到远端 Compose；未导出的变量使用远端环境或默认值。若本地未设置 `WIFI_REVISION`，脚本会用本地 `git rev-parse --short HEAD` 自动填充。远端 `<remote-dir>/.env` 存在时会自动追加 `--env-file .env`；本地 `.env` 不会上传到远端。源码打包排除 `.git`、`.github`、`node_modules`、`__pycache__`、`.deploy`、本地 `.env*` 与抓包/日志文件等；`data/`、`dist/`、`bin/` 仅在顶层排除，`internal/webui/dist` 按相对路径单独排除（保留嵌套源码目录）。上传后会在清理目标目录前执行 `tar -tzf` 归档校验与路径穿越检查。
 
 ## 6. systemd 自启动（可选）
 
@@ -169,7 +185,7 @@ bash scripts/smoke.sh http://127.0.0.1:18080
 说明：
 
 - 抓包、上传字典与合规证据位于 `wifi-data` 卷，升级/重建容器不会删除。
-- 评估元数据、任务历史、热点/钓鱼会话保存在内存，容器重建后清空；升级前请导出需要的合规 ZIP 证据包。
+- 评估元数据持久化在 `/data/evidence/<id>/assessment.json` 并随卷保留，容器启动时自动重新加载；任务历史、热点/钓鱼会话与钓鱼提交保存在内存，容器重建后清空。升级前仍建议导出需要的合规 ZIP 证据包归档。
 - 回滚：切换到上一版本 tag/commit 后重新执行 `docker compose ... up -d --build`；或使用旧镜像标签启动。
 
 备份与恢复：
@@ -198,7 +214,7 @@ docker compose -f deploy/docker/docker-compose.yml down -v    # 停止并删除�
 
 - 抓包：`/data/captures`
 - 上传字典：`/data/wordlists`
-- 合规证据：`/data/evidence/<assessment-id>/`
+- 合规证据与元数据：`/data/evidence/<assessment-id>/`（含 `assessment.json`）
 - 运行期临时文件：`/run/wifi-test-tool/`（容器重建后清空）
 
 ## 9. 故障排查
@@ -212,8 +228,8 @@ docker compose -f deploy/docker/docker-compose.yml down -v    # 停止并删除�
 | DeAuth / 注入 / WIDS 失败 | 确认驱动支持 monitor 与帧注入；检查残留 `wttmon*`：`iw dev`；确认接口未被热点占用（409） |
 | WIDS / PCAP 分析为空或字段缺失 | 确认 `/api/v1/tools` 中 `tshark` 可用；WIDS 需要成功创建 monitor 接口并捕获到 802.11 帧；检查任务日志 |
 | 合规自动评估报未找到目标 BSSID | 目标 AP 需在当前扫描结果中；核对 BSSID 与网卡覆盖范围；扫描操作需要接口可用 |
-| 合规证据/任务重启后丢失 | 元数据按设计保存在内存；证据文件在 `/data/evidence`，评估前请导出 ZIP 归档 |
-| 容器健康检查失败 | `docker logs --tail 100 wifi-test-tool`；确认 `/data` 与 `/run/wifi-test-tool` 可写；确认 `WIFI_LISTEN` 端口与检查端口一致 |
+| 合规评估重启后未出现或证据丢失 | 评估元数据与证据应位于 `/data/evidence/<id>/`（含 `assessment.json`）并在启动时重载；损坏/ID 不匹配文件会被跳过并写入日志。任务历史、热点/钓鱼会话、钓鱼提交按设计仅保存在内存；重要结果请导出 ZIP 归档并检查卷备份 |
+| 容器健康检查失败 | `docker logs --tail 100 wifi-test-tool`；确认 `/data` 与 `/run/wifi-test-tool` 可写；健康检查端口动态取自 `WIFI_LISTEN`，确认其格式（如 `0.0.0.0:18080` 或 `:18080`）有效 |
 | 构建下载超时 | 在 `.env` 中设置 `WIFI_GO_MIRROR`、`WIFI_NODE_MIRROR`、`WIFI_NPM_REGISTRY` 指向可用镜像源 |
 | 远程发布脚本报认证失败 | 检查 `WIFI_REMOTE_HOST/USER/PASSWORD` 或 `--key` 权限；确认 SSH 可登录且远端有 Docker 权限；必要时检查 `WIFI_REMOTE_PORT` |
 

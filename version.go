@@ -2,4 +2,4 @@
 package wifitesttool
 
 // Version is the release version of WiFi Test Tool.
-const Version = "1.0.0"
+const Version = "1.1.0"
