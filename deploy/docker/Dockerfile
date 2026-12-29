@@ -97,7 +97,7 @@ ENV WIFI_LISTEN=0.0.0.0:18080 \
 EXPOSE 18080
 STOPSIGNAL SIGTERM
 HEALTHCHECK --interval=15s --timeout=5s --start-period=10s --retries=5 \
-  CMD curl -fsS -m 3 http://127.0.0.1:18080/api/v1/health >/dev/null || exit 1
+  CMD listen="${WIFI_LISTEN:-0.0.0.0:18080}"; port="${listen##*:}"; curl -fsS -m 3 "http://127.0.0.1:${port}/api/v1/health" >/dev/null || exit 1
 ENTRYPOINT ["/entrypoint.sh"]
 
 ARG OCI_VERSION

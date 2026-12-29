@@ -10,19 +10,20 @@ ENV_FILE ?= .env
 COMPOSE_ENV := $(if $(wildcard $(ENV_FILE)),--env-file $(ENV_FILE),)
 SMOKE_URL ?= http://127.0.0.1:18080
 
-.PHONY: help web-deps web build test vet fmt fmt-check check run docker up down logs smoke deploy clean distclean
+.PHONY: help web-deps web build test vet fmt fmt-check check run install docker up down logs smoke deploy clean distclean
 
 help:
 	@echo "WiFi Test Tool $(VERSION) — available targets:"
 	@echo "  web-deps   Install frontend dependencies if node_modules is missing"
 	@echo "  web        Build Vue frontend into web/dist"
 	@echo "  build      Build frontend, embed it and compile bin/wifi-test-tool"
-	@echo "  test       Run Go unit/API tests"
+	@echo "  test       Run Go unit/API tests with -race"
 	@echo "  vet        Run go vet"
 	@echo "  fmt        Format Go sources with gofmt"
 	@echo "  fmt-check  Verify Go formatting"
 	@echo "  check      Run fmt-check, vet, test and frontend build"
 	@echo "  run        Build and run locally with scripts/run.sh --no-build"
+	@echo "  install    One-command Docker install/start with scripts/install.sh"
 	@echo "  docker     Build the Docker image ($(COMPOSE_FILE))"
 	@echo "  up         Build and start with Docker Compose"
 	@echo "  down       Stop Docker Compose (keeps wifi-data volume)"
@@ -49,7 +50,7 @@ build: web
 	@echo "[ok] built bin/wifi-test-tool"
 
 test:
-	$(GO) test -count=1 ./...
+	$(GO) test -race -count=1 ./...
 
 vet:
 	$(GO) vet ./...
@@ -68,6 +69,9 @@ check: fmt-check vet test web
 
 run: build
 	./scripts/run.sh --no-build
+
+install:
+	bash scripts/install.sh
 
 docker:
 	$(COMPOSE) -f $(COMPOSE_FILE) $(COMPOSE_ENV) build

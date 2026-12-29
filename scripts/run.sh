@@ -21,6 +21,8 @@ Options:
 Environment (defaults shown):
   WIFI_LISTEN=0.0.0.0:18080
   WIFI_DATA_DIR=<repo>/data
+  WIFI_CAPTURES_DIR=<WIFI_DATA_DIR>/captures
+  WIFI_EVIDENCE_DIR=<WIFI_DATA_DIR>/evidence
   WIFI_RUN_DIR=/run/wifi-test-tool
   WIFI_WORDLIST_DIRS=<repo>/deploy/wordlists:<data>/wordlists
   WIFI_BUILTIN_WORDLIST=<repo>/deploy/wordlists/common-wifi.txt
@@ -57,6 +59,8 @@ fi
 
 export WIFI_LISTEN="${WIFI_LISTEN:-0.0.0.0:18080}"
 export WIFI_DATA_DIR="${WIFI_DATA_DIR:-$ROOT/data}"
+export WIFI_CAPTURES_DIR="${WIFI_CAPTURES_DIR:-$WIFI_DATA_DIR/captures}"
+export WIFI_EVIDENCE_DIR="${WIFI_EVIDENCE_DIR:-$WIFI_DATA_DIR/evidence}"
 export WIFI_RUN_DIR="${WIFI_RUN_DIR:-/run/wifi-test-tool}"
 export WIFI_WORDLIST_DIRS="${WIFI_WORDLIST_DIRS:-$ROOT/deploy/wordlists:$WIFI_DATA_DIR/wordlists}"
 export WIFI_WORDLIST_UPLOAD_DIR="${WIFI_WORDLIST_UPLOAD_DIR:-$WIFI_DATA_DIR/wordlists}"
@@ -65,7 +69,7 @@ export WIFI_AP_IP="${WIFI_AP_IP:-192.168.12.1}"
 export WIFI_PORTAL_PORT="${WIFI_PORTAL_PORT:-80}"
 
 mkdir -p "$WIFI_DATA_DIR" "$WIFI_RUN_DIR" "$WIFI_WORDLIST_UPLOAD_DIR" \
-  "$WIFI_DATA_DIR/captures" "$WIFI_DATA_DIR/evidence" 2>/dev/null || {
+  "$WIFI_CAPTURES_DIR" "$WIFI_EVIDENCE_DIR" 2>/dev/null || {
   echo "[!] cannot create runtime directories; run with sudo or set WIFI_RUN_DIR/WIFI_DATA_DIR" >&2
   exit 1
 }
