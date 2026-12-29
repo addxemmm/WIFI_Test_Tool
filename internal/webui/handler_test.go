@@ -1,51 +1,36 @@
 package webui
 
 import (
-	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"testing/fstest"
 )
 
+func testStaticFS() fstest.MapFS {
+	return fstest.MapFS{
+		"index.html": {
+			Data: []byte(`<!doctype html><html><head><title>WiFi Test Tool</title></head><body><div id="app"></div><script type="module" src="/assets/app-abc123.js"></script></body></html>`),
+		},
+		"assets/app-abc123.js": {
+			Data: []byte(`console.log("wifi-test-tool");`),
+		},
+		"assets/app-abc123.css": {
+			Data: []byte(`body{margin:0}`),
+		},
+	}
+}
+
 func newTestHandler() http.Handler {
-	return Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	return handlerWithFS(testStaticFS(), http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusTeapot)
 	}))
 }
 
-func firstAssetWithExt(t *testing.T, ext string) string {
-	t.Helper()
-	dist, err := fs.Sub(assets, "dist")
-	if err != nil {
-		t.Fatal(err)
-	}
-	found := ""
-	err = fs.WalkDir(dist, ".", func(p string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		if d.IsDir() || !strings.HasPrefix(p, "assets/") {
-			return nil
-		}
-		if strings.HasSuffix(p, ext) {
-			found = "/" + p
-			return fs.SkipAll
-		}
-		return nil
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if found == "" {
-		t.Fatalf("no embedded asset with extension %s", ext)
-	}
-	return found
-}
-
 func TestStaticETagAndNotModified(t *testing.T) {
 	h := newTestHandler()
-	for _, target := range []string{"/", "/index.html", firstAssetWithExt(t, ".js")} {
+	for _, target := range []string{"/", "/index.html", "/assets/app-abc123.js"} {
 		rec := httptest.NewRecorder()
 		h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, target, nil))
 		if rec.Code != http.StatusOK {
@@ -86,7 +71,7 @@ func TestStaticSecurityHeadersOnHTMLAndJS(t *testing.T) {
 		t.Fatalf("HTML referrer policy = %q", html.Header().Get("Referrer-Policy"))
 	}
 
-	jsPath := firstAssetWithExt(t, ".js")
+	jsPath := "/assets/app-abc123.js"
 	js := httptest.NewRecorder()
 	h.ServeHTTP(js, httptest.NewRequest(http.MethodGet, jsPath, nil))
 	if js.Code != http.StatusOK {
@@ -102,7 +87,7 @@ func TestStaticSecurityHeadersOnHTMLAndJS(t *testing.T) {
 		t.Fatalf("JS content type = %q", ct)
 	}
 
-	cssPath := firstAssetWithExt(t, ".css")
+	cssPath := "/assets/app-abc123.css"
 	css := httptest.NewRecorder()
 	h.ServeHTTP(css, httptest.NewRequest(http.MethodGet, cssPath, nil))
 	if css.Code != http.StatusOK || css.Header().Get("X-Content-Type-Options") != "nosniff" || css.Header().Get("Referrer-Policy") != "no-referrer" {
@@ -120,7 +105,7 @@ func TestMissingAssetReturns404(t *testing.T) {
 	if rec.Header().Get("X-Content-Type-Options") != "nosniff" || rec.Header().Get("Referrer-Policy") != "no-referrer" {
 		t.Fatalf("missing asset security headers = %v", rec.Header())
 	}
-	if strings.Contains(rec.Body.String(), "<div id=\"app\">") {
+	if strings.Contains(rec.Body.String(), `<div id="app">`) {
 		t.Fatal("missing asset served index.html")
 	}
 }
@@ -141,6 +126,17 @@ func TestSPAFallbackAndRequestClone(t *testing.T) {
 	}
 	if req.URL.Path != "/jobs/12345/details" {
 		t.Fatalf("request URL was mutated to %q", req.URL.Path)
+	}
+}
+
+func TestMissingFrontendReturns503(t *testing.T) {
+	h := handlerWithFS(fstest.MapFS{}, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusTeapot)
+	}))
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("missing frontend status = %d, want 503", rec.Code)
 	}
 }
 

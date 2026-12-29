@@ -25,18 +25,17 @@ type staticEntry struct {
 	etag        string
 }
 
-// loadStatic precomputes content types and SHA-256 ETags for the embedded
-// console files. It returns nil when the frontend has not been built.
-func loadStatic() map[string]staticEntry {
-	dist, err := fs.Sub(assets, "dist")
-	if err != nil {
+// loadStaticFS precomputes content types and SHA-256 ETags for the given
+// console filesystem. It returns nil when the frontend has not been built.
+func loadStaticFS(dist fs.FS) map[string]staticEntry {
+	if dist == nil {
 		return nil
 	}
 	if _, err := fs.Stat(dist, "index.html"); err != nil {
 		return nil
 	}
 	files := map[string]staticEntry{}
-	err = fs.WalkDir(dist, ".", func(p string, d fs.DirEntry, walkErr error) error {
+	err := fs.WalkDir(dist, ".", func(p string, d fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return walkErr
 		}
@@ -93,7 +92,15 @@ func contentTypeFor(name string, data []byte) string {
 
 // Handler returns the console handler. API requests are dispatched to apiHandler.
 func Handler(apiHandler http.Handler) http.Handler {
-	files := loadStatic()
+	dist, err := fs.Sub(assets, "dist")
+	if err != nil {
+		dist = nil
+	}
+	return handlerWithFS(dist, apiHandler)
+}
+
+func handlerWithFS(dist fs.FS, apiHandler http.Handler) http.Handler {
+	files := loadStaticFS(dist)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasPrefix(r.URL.Path, "/api/") {
 			apiHandler.ServeHTTP(w, r)

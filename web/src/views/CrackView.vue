@@ -611,7 +611,7 @@ onMounted(async () => {
       </div>
     </div>
 
-    <div class="grid two wide-left">
+    <div class="stack">
       <div class="card card-pad">
         <div class="card-head">
           <div>
