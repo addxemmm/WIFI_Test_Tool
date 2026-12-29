@@ -3,6 +3,7 @@ import { computed, onMounted, ref } from 'vue'
 import { api } from '../api.js'
 import { L } from '../i18n.js'
 import { toastError } from '../toast.js'
+import AppIcon from '../components/AppIcon.vue'
 
 const data = ref(null)
 const loading = ref(true)
@@ -60,12 +61,15 @@ onMounted(load)
   <section>
     <header class="page-header">
       <div>
-        <p class="eyebrow">Runtime &amp; Toolchain</p>
+        <p class="eyebrow">{{ L('运行环境与工具链', 'Runtime &amp; Toolchain') }}</p>
         <h1>{{ L('系统与工具链', 'System &amp; Toolchain') }}</h1>
         <p>{{ L('容器运行环境、无线接口、USB 网卡与外部工具版本一览。后端直接以子进程方式调用容器内工具，无需任何外部 docker exec。', 'Runtime environment, wireless interfaces, USB adapters and external tool versions. The backend spawns in-container tools directly without any external docker exec.') }}</p>
       </div>
       <div class="page-actions">
-        <button class="button primary" type="button" :disabled="loading" @click="load">{{ loading ? L('加载中…', 'Loading…') : L('刷新', 'Refresh') }}</button>
+        <button class="button primary" type="button" :disabled="loading" @click="load">
+          <AppIcon :name="loading ? 'spinner' : 'refresh'" :size="15" />
+          {{ loading ? L('加载中...', 'Loading...') : L('刷新', 'Refresh') }}
+        </button>
       </div>
     </header>
 
@@ -74,7 +78,43 @@ onMounted(load)
       <p>{{ error }}</p>
     </div>
 
-    <template v-if="data">
+    <template v-if="loading && !data">
+      <div class="card card-pad mb">
+        <div class="skeleton skeleton-line tiny"></div>
+        <div class="summary-list four mt-sm">
+          <div v-for="n in 8" :key="n" class="summary-item">
+            <div class="skeleton skeleton-line tiny"></div>
+            <div class="skeleton skeleton-line short"></div>
+          </div>
+        </div>
+      </div>
+      <div class="card card-pad mb">
+        <div class="skeleton skeleton-line short"></div>
+        <div class="skeleton skeleton-line"></div>
+        <div class="skeleton skeleton-line"></div>
+        <div class="skeleton skeleton-line short"></div>
+      </div>
+      <div class="grid equal mb">
+        <div class="card card-pad">
+          <div class="skeleton skeleton-line short"></div>
+          <div class="skeleton skeleton-line"></div>
+          <div class="skeleton skeleton-line"></div>
+        </div>
+        <div class="card card-pad">
+          <div class="skeleton skeleton-line short"></div>
+          <div class="skeleton skeleton-line"></div>
+          <div class="skeleton skeleton-line"></div>
+        </div>
+      </div>
+      <div class="card card-pad">
+        <div class="skeleton skeleton-line short"></div>
+        <div class="skeleton skeleton-line"></div>
+        <div class="skeleton skeleton-line"></div>
+        <div class="skeleton skeleton-line short"></div>
+      </div>
+    </template>
+
+    <template v-else-if="data">
       <div class="card card-pad mb">
         <div class="card-head">
           <div>
@@ -91,6 +131,7 @@ onMounted(load)
           <div class="summary-item"><dt>{{ L('内存', 'Memory') }}</dt><dd>{{ data.host.memory_mb ? data.host.memory_mb + ' MB' : '—' }}</dd></div>
           <div class="summary-item"><dt>{{ L('运行时长', 'Uptime') }}</dt><dd>{{ fmtUptime(data.host.uptime_sec) }}</dd></div>
           <div class="summary-item"><dt>Go</dt><dd class="mono">{{ data.host.go_version }}</dd></div>
+          <div class="summary-item"><dt>{{ L('平台版本', 'Platform version') }}</dt><dd class="mono">v{{ data.version }}</dd></div>
         </dl>
       </div>
 
@@ -100,10 +141,10 @@ onMounted(load)
             <h2>{{ L('无线网卡', 'Wireless interfaces') }}</h2>
             <p>{{ L('推荐接口：', 'Recommended: ') }}{{ data.recommended_interface || '—' }}</p>
           </div>
-          <span class="badge" :class="data.interfaces.length ? 'success' : 'warning'">{{ data.interfaces.length }}</span>
+          <span class="badge" :class="data.interfaces.length ? 'success' : 'warning'">{{ data.interfaces.length }} {{ L('个接口', 'interfaces') }}</span>
         </div>
         <div v-if="data.interfaces.length" class="table-wrap">
-          <table>
+          <table class="iface-table">
             <thead>
               <tr>
                 <th>{{ L('接口', 'Interface') }}</th>
@@ -171,7 +212,7 @@ onMounted(load)
           <dl class="summary-list">
             <div class="summary-item"><dt>{{ L('运行方式', 'Runtime') }}</dt><dd>{{ L('单容器 · 共享宿主机内核', 'Single container · stock host kernel') }}</dd></div>
             <div class="summary-item"><dt>{{ L('状态存储', 'State') }}</dt><dd>{{ L('内存（任务、热点、门户提交）', 'Memory (jobs, hotspot, portal)') }}</dd></div>
-            <div class="summary-item"><dt>{{ L('持久化', 'Persistence') }}</dt><dd class="mono">/data (captures, wordlists)</dd></div>
+            <div class="summary-item"><dt>{{ L('持久化', 'Persistence') }}</dt><dd class="mono">/data (captures, wordlists, evidence)</dd></div>
             <div class="summary-item"><dt>{{ L('工具调用', 'Tool execution') }}</dt><dd>{{ L('Go 子进程直连（无 docker exec）', 'Direct subprocesses from Go') }}</dd></div>
           </dl>
         </div>
@@ -185,9 +226,12 @@ onMounted(load)
           </div>
         </div>
         <div v-for="cat in toolsByCategory" :key="cat.id" class="mb">
-          <h3 class="section-title">{{ L(cat.label[0], cat.label[1]) }} <span class="tag" style="margin-left: 6px">{{ cat.id }}</span></h3>
+          <h3 class="section-title">
+            {{ L(cat.label[0], cat.label[1]) }}
+            <span class="tag ml">{{ cat.id }}</span>
+          </h3>
           <div class="table-wrap">
-            <table>
+            <table class="tools-table">
               <thead>
                 <tr><th>{{ L('工具', 'Tool') }}</th><th>{{ L('状态', 'Status') }}</th><th>{{ L('版本', 'Version') }}</th><th>{{ L('路径', 'Path') }}</th><th>{{ L('用途', 'Purpose') }}</th></tr>
               </thead>

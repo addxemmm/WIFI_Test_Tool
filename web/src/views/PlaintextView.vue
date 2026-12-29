@@ -1,11 +1,16 @@
 <script setup>
 import { computed, onMounted, reactive, ref } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import { api } from '../api.js'
 import { L } from '../i18n.js'
 import { toastError } from '../toast.js'
+import { store, copyText, findRunningJobs } from '../store.js'
 import InterfaceSelect from '../components/InterfaceSelect.vue'
 import JobTerminal from '../components/JobTerminal.vue'
+import AppIcon from '../components/AppIcon.vue'
 
+const route = useRoute()
+const router = useRouter()
 const interfaces = ref([])
 const apInfo = ref(null)
 const busy = ref(false)
@@ -15,7 +20,7 @@ const initialJob = ref(null)
 const currentJob = ref(null)
 
 const form = reactive({
-  interface: '',
+  interface: String(route.query.iface || ''),
   duration_sec: 30,
 })
 
@@ -29,6 +34,8 @@ async function loadData() {
     const [ifaceRes, ap] = await Promise.all([api.interfaces(), api.apStatus()])
     interfaces.value = ifaceRes.interfaces || []
     apInfo.value = ap
+    store.interfaces = interfaces.value
+    store.recommendedInterface = ifaceRes.recommended || ''
     if (!form.interface) {
       if (ap && ap.running && ap.config) form.interface = ap.config.interface
       else form.interface = ifaceRes.recommended || (interfaces.value.find((i) => !i.is_uplink) || {}).name || ''
@@ -62,21 +69,45 @@ function onFinished(job) {
   currentJob.value = job
 }
 
-onMounted(loadData)
+function openPcap() {
+  if (!result.value || !result.value.pcap) return
+  router.push({ path: '/pcap', query: { capture: result.value.pcap } })
+}
+function openCompliance004() {
+  if (!result.value || !result.value.pcap) return
+  router.push({ path: '/compliance', query: { case: 'WIFI_COMP_004', capture: result.value.pcap } })
+}
+
+function fullUrl(h) {
+  return `${h.host || ''}${h.uri || ''}`
+}
+function copyUrl(h) {
+  copyText(fullUrl(h), L('已复制 URL', 'URL copied'))
+}
+
+onMounted(async () => {
+  await loadData()
+  const jobs = await findRunningJobs('plaintext')
+  if (jobs.length) {
+    initialJob.value = jobs[0]
+    currentJob.value = jobs[0]
+    jobId.value = jobs[0].id
+  }
+})
 </script>
 
 <template>
   <section>
     <header class="page-header">
       <div>
-        <p class="eyebrow">tcpdump + tshark</p>
+        <p class="eyebrow">{{ L('tcpdump + tshark 抓包分析', 'tcpdump + tshark') }}</p>
         <h1>{{ L('明文传输检测', 'Cleartext Traffic Detection') }}</h1>
         <p>{{ L('在指定接口（如已开启热点的无线网卡或上行接口）上使用 tcpdump 抓包，再用 tshark 提取 HTTP 请求、明文认证信息以及 FTP/Telnet/POP/IMAP/SMTP 等明文协议。发现明文应用层数据即判定不通过。', 'Capture on an interface (e.g. the hotspot Wi-Fi interface or uplink) with tcpdump, then use tshark to extract HTTP requests, cleartext credentials and legacy plaintext protocols (FTP/Telnet/POP/IMAP/SMTP). Any cleartext application traffic fails the test.') }}</p>
       </div>
     </header>
 
     <div v-if="apInfo && apInfo.running && apInfo.config" class="notice info mb">
-      <span class="notice-mark">i</span>
+      <span class="notice-mark"><AppIcon name="info" :size="14" /></span>
       <div>
         <strong>{{ L('当前热点正在运行', 'Hotspot is running') }}</strong>
         <p>{{ apInfo.config.ssid }} · <span class="mono">{{ apInfo.config.interface }}</span>。{{ L('建议选择该热点接口抓包，让客户端接入并产生报文后开始检测。', 'Capture on that hotspot interface while clients connect and generate traffic.') }}</p>
@@ -84,25 +115,26 @@ onMounted(loadData)
     </div>
 
     <div class="card card-pad mb">
-      <div class="form-grid three" style="align-items: end">
-        <label class="field">
+      <div class="form-grid three plaintext-controls">
+        <div class="field">
           <span>{{ L('抓包接口', 'Capture interface') }}<i class="req">*</i></span>
           <InterfaceSelect v-model="form.interface" :interfaces="interfaces" include-uplink />
           <small>{{ L('热点运行时选择热点接口；否则可选择上行接口旁路观察', 'Choose the hotspot interface while running; otherwise the uplink can be observed read-only') }}</small>
-        </label>
+        </div>
         <label class="field">
           <span>{{ L('抓包时长（秒）', 'Capture duration (seconds)') }}</span>
           <input v-model.number="form.duration_sec" type="number" min="5" max="600">
           <small>{{ L('范围 5-600 秒', 'Range 5-600 seconds') }}</small>
         </label>
-        <div class="field">
+        <div class="field cta-field">
           <span>&nbsp;</span>
           <button class="button primary" type="button" :disabled="busy || running" @click="start">
-            {{ running ? L('抓包检测中…', 'Capturing…') : L('开始检测', 'Start detection') }}
+            <AppIcon :name="running ? 'spinner' : 'plaintext'" :size="15" />
+            {{ running ? L('抓包检测中...', 'Capturing...') : L('开始检测', 'Start detection') }}
           </button>
         </div>
       </div>
-      <div v-if="error" class="error-panel" style="margin-top: 14px">
+      <div v-if="error" class="error-panel mt">
         <strong>{{ L('无法开始检测', 'Cannot start detection') }}</strong>
         <p>{{ error }}</p>
       </div>
@@ -125,6 +157,11 @@ onMounted(loadData)
         />
         <div v-else class="empty">{{ L('尚未开始检测', 'No detection run yet') }}</div>
 
+        <div v-if="finished && currentJob && currentJob.error && !result" class="error-panel mt">
+          <strong>{{ L('任务失败', 'Job failed') }}</strong>
+          <p>{{ currentJob.error }}</p>
+        </div>
+
         <template v-if="finished && result">
           <div class="detail-section mt">
             <h3>{{ L('检测结论', 'Verdict') }}</h3>
@@ -134,8 +171,18 @@ onMounted(loadData)
               </strong>
               <p v-if="result">
                 {{ L('HTTP 请求', 'HTTP requests') }} {{ (result.http_requests || []).length }} · {{ L('明文凭证事件', 'Credential events') }} {{ (result.cleartext_credentials || []).length }} · {{ L('遗留明文协议', 'Legacy protocols') }} {{ (result.protocols || []).length }}
-                <template v-if="result.pcap"> · <a :href="api.capturesUrl(result.pcap)" download>{{ L('下载 pcap', 'Download pcap') }}</a></template>
               </p>
+            </div>
+            <div v-if="result.pcap" class="result-actions">
+              <a class="button secondary small" :href="api.capturesUrl(result.pcap)" download>
+                <AppIcon name="download" :size="14" />{{ L('下载 pcap', 'Download pcap') }}
+              </a>
+              <button class="button secondary small" type="button" @click="openPcap">
+                <AppIcon name="pcap" :size="14" />{{ L('在 PCAP 中深度分析', 'Deep Analyze in PCAP') }}
+              </button>
+              <button class="button secondary small" type="button" @click="openCompliance004">
+                <AppIcon name="compliance" :size="14" />{{ L('用于 WIFI_COMP_004', 'Use in WIFI_COMP_004') }}
+              </button>
             </div>
           </div>
         </template>
@@ -156,16 +203,16 @@ onMounted(loadData)
               <div class="summary-item"><dt>HTTP {{ L('请求', 'requests') }}</dt><dd>{{ (result.http_requests || []).length }}{{ result.http_requests_truncated ? '+' : '' }}</dd></div>
               <div class="summary-item"><dt>{{ L('明文凭证', 'Credentials') }}</dt><dd :class="{ 'danger-text': (result.cleartext_credentials || []).length > 0 }">{{ (result.cleartext_credentials || []).length }}</dd></div>
             </dl>
-            <div v-if="result.pcap" class="mt">
+            <div v-if="result.pcap" class="mt row gap-sm">
               <span class="chip">pcap: <span class="mono">{{ result.pcap }}</span></span>
-              <span class="chip" style="margin-left: 6px">{{ (result.pcap_bytes / 1024).toFixed(1) }} KB</span>
+              <span v-if="result.pcap_bytes != null" class="chip">{{ (result.pcap_bytes / 1024).toFixed(1) }} KB</span>
             </div>
           </template>
           <div v-else class="empty">{{ L('等待检测结果', 'Waiting for results') }}</div>
         </div>
 
         <div v-if="result && result.warnings && result.warnings.length" class="notice warning">
-          <span class="notice-mark">!</span>
+          <span class="notice-mark"><AppIcon name="alert" :size="14" /></span>
           <div>
             <strong>{{ L('解析提示', 'Analysis warnings') }}</strong>
             <p v-for="(w, i) in result.warnings" :key="i">{{ w }}</p>
@@ -218,8 +265,15 @@ onMounted(loadData)
               <tr v-for="(h, i) in result.http_requests" :key="i">
                 <td>{{ h.time }}</td>
                 <td><span class="badge warning">{{ h.method }}</span></td>
-                <td class="mono small">{{ h.host }}</td>
-                <td class="mono small">{{ h.uri }}</td>
+                <td><span class="url-cell" :title="h.host"><span class="url-text mono small">{{ h.host }}</span></span></td>
+                <td>
+                  <span class="url-cell" :title="fullUrl(h)">
+                    <span class="url-text mono small">{{ h.uri }}</span>
+                    <button class="icon-button tiny subtle" type="button" :aria-label="L('复制完整 URL', 'Copy full URL')" :title="L('复制完整 URL', 'Copy full URL')" @click="copyUrl(h)">
+                      <AppIcon name="copy" :size="12" />
+                    </button>
+                  </span>
+                </td>
                 <td class="mono small">{{ h.src_ip }}{{ h.src_port ? ':' + h.src_port : '' }}</td>
                 <td class="mono small">{{ h.dst_ip }}{{ h.dst_port ? ':' + h.dst_port : '' }}</td>
               </tr>

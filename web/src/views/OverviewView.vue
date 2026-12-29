@@ -2,6 +2,8 @@
 import { computed, onMounted, ref } from 'vue'
 import { api } from '../api.js'
 import { L } from '../i18n.js'
+import { store, refreshLive } from '../store.js'
+import AppIcon from '../components/AppIcon.vue'
 
 const data = ref(null)
 const loading = ref(true)
@@ -9,26 +11,41 @@ const error = ref('')
 
 const availableTools = computed(() => (data.value ? data.value.tools.filter((t) => t.available).length : 0))
 const totalTools = computed(() => (data.value ? data.value.tools.length : 0))
-const ap = computed(() => (data.value ? data.value.ap : null))
-const phishing = computed(() => (data.value ? data.value.phishing : null))
+const ap = computed(() => store.ap)
+const phishing = computed(() => store.phishing)
+const apHeadline = computed(() => {
+  if (!ap.value.running) return L('未启动', 'Stopped')
+  return (ap.value.config && ap.value.config.ssid) || L('运行中', 'Running')
+})
+const apDetail = computed(() => {
+  if (!ap.value.running || !ap.value.config) return L('可在“热点管理”中启动', 'Start it from Hotspot')
+  const c = ap.value.config
+  return `${c.interface} · ${c.band} · ch ${c.channel}`
+})
+const phishingHeadline = computed(() => (phishing.value.running ? L('运行中', 'Running') : L('未启动', 'Stopped')))
+const phishingDetail = computed(() => {
+  if (!phishing.value.running) return L('可在“Wi-Fi 钓鱼测试”中启动', 'Start it from Phishing Test')
+  return phishing.value.portal_url || L('门户已就绪', 'Portal ready')
+})
 
 const quickLinks = [
-  { to: '/scan', zh: '扫描附近热点并评估认证/加密', en: 'Scan nearby APs and assess security' },
-  { to: '/ap', zh: '启动 WPA2 测试热点', en: 'Start a WPA2 test hotspot' },
-  { to: '/phishing', zh: '启动 Evil Twin 钓鱼门户', en: 'Launch an evil-twin captive portal' },
-  { to: '/crack', zh: '抓取握手包并离线破解', en: 'Capture a handshake and crack offline' },
-  { to: '/dos', zh: 'mdk4 / aireplay DoS 测试', en: 'Run mdk4 / aireplay DoS tests' },
-  { to: '/pcap', zh: 'PCAP 流量与明文合规分析', en: 'Analyze PCAP traffic & cleartext' },
-  { to: '/wids', zh: '无线入侵检测（Evil Twin / 泛洪）', en: 'Run WIDS (evil twin / floods)' },
-  { to: '/compliance', zh: 'WIFI_COMP 合规评估与证据导出', en: 'WIFI_COMP compliance & evidence export' },
-  { to: '/jobs', zh: '查看后台任务与运行日志', en: 'Inspect background jobs and logs' },
+  { to: '/scan', icon: 'scan', zh: '扫描附近热点并评估认证/加密', en: 'Scan nearby APs and assess security' },
+  { to: '/ap', icon: 'ap', zh: '启动 WPA2 测试热点', en: 'Start a WPA2 test hotspot' },
+  { to: '/phishing', icon: 'phishing', zh: '启动 Evil Twin 钓鱼门户', en: 'Launch an evil-twin captive portal' },
+  { to: '/crack', icon: 'crack', zh: '抓取握手包并离线破解', en: 'Capture a handshake and crack offline' },
+  { to: '/dos', icon: 'dos', zh: 'mdk4 / aireplay DoS 测试', en: 'Run mdk4 / aireplay DoS tests' },
+  { to: '/pcap', icon: 'pcap', zh: 'PCAP 流量与明文合规分析', en: 'Analyze PCAP traffic & cleartext' },
+  { to: '/wids', icon: 'wids', zh: '无线入侵检测（Evil Twin / 泛洪）', en: 'Run WIDS (evil twin / floods)' },
+  { to: '/compliance', icon: 'compliance', zh: 'WIFI_COMP 合规评估与证据导出', en: 'WIFI_COMP compliance & evidence export' },
+  { to: '/jobs', icon: 'jobs', zh: '查看后台任务与运行日志', en: 'Inspect background jobs and logs' },
 ]
 
 async function load() {
   loading.value = true
   error.value = ''
   try {
-    data.value = await api.system()
+    const [sys] = await Promise.all([api.system(), refreshLive()])
+    data.value = sys
   } catch (err) {
     error.value = err.message || String(err)
   } finally {
@@ -41,40 +58,79 @@ onMounted(load)
 
 <template>
   <section>
-    <header class="page-header">
-      <div>
-        <p class="eyebrow">Wi-Fi Security Test Suite</p>
-        <h1>{{ L('无线测试与安全验证平台', 'Wi-Fi Testing & Security Lab') }}</h1>
-        <p>{{ L('一体化容器内的前置扫描、热点、脆弱性验证与 DoS 测试平台；Go 后端直连系统工具，Vue 控制台无状态运行。', 'A single-container platform for scanning, hotspot management, vulnerability validation and DoS tests. Go drives the system tools directly; the Vue console is stateless.') }}</p>
-      </div>
-      <div class="page-actions">
-        <router-link class="button secondary" to="/jobs">{{ L('任务中心', 'Jobs') }}</router-link>
-        <button class="button primary" type="button" :disabled="loading" @click="load">{{ loading ? L('刷新中…', 'Refreshing…') : L('刷新状态', 'Refresh') }}</button>
-      </div>
-    </header>
-
     <div v-if="error" class="error-panel mb">
       <strong>{{ L('加载系统状态失败', 'Failed to load system status') }}</strong>
       <p>{{ error }}</p>
       <button class="button secondary small" type="button" @click="load">{{ L('重试', 'Retry') }}</button>
     </div>
 
-    <div v-if="loading && !data" class="card card-pad">
-      <div class="state-panel">
-        <div>
-          <div class="state-symbol">…</div>
-          <h3>{{ L('正在读取运行环境', 'Loading runtime information') }}</h3>
-          <p>{{ L('探测无线网卡、工具链、热点与任务状态…', 'Probing wireless adapters, tools, hotspot and job state…') }}</p>
+    <template v-if="loading && !data">
+      <div class="card card-pad mb">
+        <div class="skeleton skeleton-line tiny"></div>
+        <div class="skeleton skeleton-value"></div>
+        <div class="skeleton skeleton-line"></div>
+        <div class="skeleton skeleton-line short"></div>
+        <div class="skeleton skeleton-line tiny"></div>
+      </div>
+      <div class="metric-grid">
+        <div v-for="n in 4" :key="n" class="card metric">
+          <div class="skeleton skeleton-line tiny"></div>
+          <div class="skeleton skeleton-value"></div>
+          <div class="skeleton skeleton-line short"></div>
         </div>
       </div>
-    </div>
+      <div class="card card-pad">
+        <div class="skeleton skeleton-line short"></div>
+        <div class="skeleton skeleton-line"></div>
+        <div class="skeleton skeleton-line"></div>
+        <div class="skeleton skeleton-line"></div>
+      </div>
+    </template>
 
-    <template v-if="data">
-      <div class="card overview-visual">
+    <template v-else-if="data">
+      <div class="card overview-visual mb">
         <div class="overview-copy">
-          <span class="badge success">{{ L('容器内一体化运行', 'All-in-one container') }}</span>
+          <p class="eyebrow">{{ L('Wi-Fi 安全测试套件', 'Wi-Fi Security Test Suite') }}</p>
           <h1>{{ L('一站式 Wi-Fi 安全测试工作台', 'One workbench for Wi-Fi security testing') }}</h1>
           <p>{{ L('无需在容器外逐条 docker exec：热点扫描与认证评估、热点管理、钓鱼测试、DeAuth、握手抓包与破解、明文检测、端口扫描、mdk4 DoS、PCAP 流量分析、WIDS 入侵检测与 WIFI_COMP_001~010 合规评估全部通过 Web 控制台完成。', 'No more docker exec wrappers: scanning/security assessment, hotspot management, phishing, deauth, handshake capture/cracking, plaintext detection, port scanning, mdk4 DoS, PCAP traffic analysis, WIDS and WIFI_COMP_001~010 compliance assessment are all driven from the web console.') }}</p>
+          <div class="hero-actions">
+            <router-link class="button primary" to="/scan">
+              <AppIcon name="scan" :size="15" />{{ L('快速扫描', 'Quick scan') }}
+            </router-link>
+            <router-link class="button secondary" to="/ap">
+              <AppIcon name="ap" :size="15" />{{ L('启动热点', 'Start hotspot') }}
+            </router-link>
+            <router-link class="button secondary" to="/compliance">
+              <AppIcon name="plus" :size="15" />{{ L('新建评估', 'New assessment') }}
+            </router-link>
+            <button class="button secondary" type="button" :disabled="loading" @click="load">
+              <AppIcon name="refresh" :size="15" />{{ loading ? L('刷新中', 'Refreshing') : L('刷新状态', 'Refresh') }}
+            </button>
+          </div>
+          <div class="hero-status">
+            <span class="hero-status-item">
+              <AppIcon name="wifi" :size="14" />
+              <span><strong>{{ data.interfaces.length }}</strong> {{ L('块无线网卡', 'adapters') }}</span>
+            </span>
+            <span class="hero-status-item">
+              <span>{{ L('推荐', 'Recommended') }}</span>
+              <strong class="mono">{{ data.recommended_interface || '—' }}</strong>
+            </span>
+            <span class="hero-status-item">
+              <AppIcon name="ap" :size="14" />
+              <span>{{ L('热点', 'Hotspot') }}</span>
+              <strong>{{ apHeadline }}</strong>
+            </span>
+            <span class="hero-status-item">
+              <AppIcon name="phishing" :size="14" />
+              <span>{{ L('钓鱼', 'Phishing') }}</span>
+              <strong>{{ phishingHeadline }}</strong>
+            </span>
+            <span class="hero-status-item">
+              <AppIcon name="jobs" :size="14" />
+              <span><strong>{{ store.runningJobs.length }}</strong> {{ L('个任务运行中', 'running jobs') }}</span>
+            </span>
+          </div>
           <div class="hero-badges">
             <span class="badge info">v{{ data.version }}</span>
             <span class="badge success">Go + Vue</span>
@@ -93,26 +149,30 @@ onMounted(load)
       </div>
 
       <div class="metric-grid">
-        <div class="card metric">
+        <router-link class="card metric metric-link accent-info" to="/system">
+          <span class="metric-icon"><AppIcon name="wifi" :size="16" /></span>
           <p class="metric-label">{{ L('无线网卡', 'Wireless interfaces') }}</p>
           <span class="metric-value">{{ data.interfaces.length }}</span>
           <small>{{ data.recommended_interface ? L('推荐：', 'Recommended: ') + data.recommended_interface : L('未检测到可用无线网卡', 'No wireless adapter detected') }}</small>
-        </div>
-        <div class="card metric">
+        </router-link>
+        <router-link class="card metric metric-link accent-success" to="/system">
+          <span class="metric-icon"><AppIcon name="terminal" :size="16" /></span>
           <p class="metric-label">{{ L('工具链可用', 'Tools available') }}</p>
           <span class="metric-value">{{ availableTools }}/{{ totalTools }}</span>
           <small>{{ L('aircrack / mdk4 / hostapd / tshark / iw', 'aircrack / mdk4 / hostapd / tshark / iw') }}</small>
-        </div>
-        <div class="card metric">
+        </router-link>
+        <router-link class="card metric metric-link" :class="ap.running ? 'accent-warning' : 'accent-neutral'" to="/ap">
+          <span class="metric-icon"><AppIcon name="ap" :size="16" /></span>
           <p class="metric-label">{{ L('热点状态', 'Hotspot state') }}</p>
-          <span class="metric-value">{{ ap && ap.running ? ap.config.ssid : L('未启动', 'Stopped') }}</span>
-          <small>{{ ap && ap.running ? `${ap.config.interface} · ${ap.config.band} · ch ${ap.config.channel}` : L('可在“热点管理”中启动', 'Start it from Hotspot') }}</small>
-        </div>
-        <div class="card metric">
+          <span class="metric-value">{{ apHeadline }}</span>
+          <small>{{ apDetail }}</small>
+        </router-link>
+        <router-link class="card metric metric-link" :class="phishing.running ? 'accent-danger' : 'accent-neutral'" to="/phishing">
+          <span class="metric-icon"><AppIcon name="phishing" :size="16" /></span>
           <p class="metric-label">{{ L('钓鱼门户', 'Phishing portal') }}</p>
-          <span class="metric-value">{{ phishing && phishing.running ? L('运行中', 'Running') : L('未启动', 'Stopped') }}</span>
-          <small>{{ phishing && phishing.running ? (phishing.portal_url || L('门户已就绪', 'Portal ready')) : L('可在“Wi-Fi 钓鱼测试”中启动', 'Start it from Phishing Test') }}</small>
-        </div>
+          <span class="metric-value">{{ phishingHeadline }}</span>
+          <small>{{ phishingDetail }}</small>
+        </router-link>
       </div>
 
       <div class="grid two mb">
@@ -137,7 +197,7 @@ onMounted(load)
               <tbody>
                 <tr v-for="it in data.interfaces" :key="it.name">
                   <td>
-                    <span class="table-primary mono">{{ it.name }}</span>
+                    <span class="table-primary mono iface-name">{{ it.name }}</span>
                     <span class="table-secondary">{{ it.mac }}</span>
                   </td>
                   <td>
@@ -146,16 +206,16 @@ onMounted(load)
                   </td>
                   <td>
                     <span class="badge" :class="it.state === 'up' ? 'success' : 'neutral'">{{ it.state || 'unknown' }}</span>
-                    <span v-if="it.is_uplink" class="badge info" style="margin-left: 6px">{{ L('上行', 'uplink') }}</span>
+                    <span v-if="it.is_uplink" class="badge info ml">{{ L('上行', 'uplink') }}</span>
                   </td>
                   <td>{{ it.channel ? `${it.channel} (${it.freq_mhz} MHz)` : '—' }}</td>
                 </tr>
               </tbody>
             </table>
           </div>
-          <div v-else class="state-panel">
+          <div v-else class="state-panel bare">
             <div>
-              <div class="state-symbol">!</div>
+              <div class="state-symbol"><AppIcon name="alert" :size="20" /></div>
               <h3>{{ L('未发现无线网卡', 'No wireless adapter found') }}</h3>
               <p>{{ L('请确认 USB 无线网卡已接入并通过 --privileged -v /dev/bus/usb 映射进容器，且宿主机已加载对应驱动。', 'Check that the USB Wi-Fi adapter is attached and mapped into the container (--privileged -v /dev/bus/usb) with a host driver loaded.') }}</p>
             </div>
@@ -171,7 +231,11 @@ onMounted(load)
           </div>
           <div class="quick-links">
             <router-link v-for="link in quickLinks" :key="link.to" class="quick-link" :to="link.to">
-              <span>{{ L(link.zh, link.en) }}</span>
+              <span class="row gap-sm">
+                <AppIcon :name="link.icon" :size="15" />
+                <span>{{ L(link.zh, link.en) }}</span>
+              </span>
+              <AppIcon class="quick-arrow" name="chevron-right" :size="15" />
             </router-link>
           </div>
         </div>
@@ -197,7 +261,7 @@ onMounted(load)
       </div>
 
       <div class="notice warning">
-        <span class="notice-mark">!</span>
+        <span class="notice-mark"><AppIcon name="alert" :size="14" /></span>
         <div>
           <strong>{{ L('仅限授权测试', 'Authorized testing only') }}</strong>
           <p>{{ L('本工具会主动发送 DeAuth、泛洪与钓鱼门户页面，仅可在你拥有或已获得书面授权的无线网络与设备上使用。', 'This tool transmits deauth and flood frames and hosts phishing portals. Use it only on wireless networks and devices you own or are explicitly authorized to test.') }}</p>

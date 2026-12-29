@@ -1,12 +1,17 @@
 <script setup>
 import { computed, onMounted, reactive, ref, watch } from 'vue'
+import { useRoute } from 'vue-router'
 import { api } from '../api.js'
 import { L } from '../i18n.js'
 import { toastError } from '../toast.js'
+import { store, getRadioConflict, findRunningJobs } from '../store.js'
 import ConfirmModal from '../components/ConfirmModal.vue'
 import InterfaceSelect from '../components/InterfaceSelect.vue'
 import JobTerminal from '../components/JobTerminal.vue'
+import TargetApPicker from '../components/TargetApPicker.vue'
+import AppIcon from '../components/AppIcon.vue'
 
+const route = useRoute()
 const interfaces = ref([])
 const modes = ref([])
 const selectedModeId = ref('deauth_flood')
@@ -17,29 +22,47 @@ const jobId = ref('')
 const initialJob = ref(null)
 const currentJob = ref(null)
 
+const MAC_RE = /^([0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}$/
+
+function queryNumber(value, fallback) {
+  if (value == null || value === '') return fallback
+  const n = Number(value)
+  return Number.isFinite(n) ? n : fallback
+}
+
 const form = reactive({
-  interface: '',
-  bssid: '',
+  interface: String(route.query.iface || ''),
+  bssid: String(route.query.bssid || ''),
   client: '',
-  ssid: '',
+  ssid: String(route.query.ssid || ''),
   pps: 0,
-  channel: 6,
+  channel: queryNumber(route.query.channel, 6),
   duration_sec: 60,
+  force: false,
 })
 
 const mode = computed(() => modes.value.find((m) => m.id === selectedModeId.value) || null)
 const running = computed(() => currentJob.value && currentJob.value.status === 'running')
 const finished = computed(() => currentJob.value && currentJob.value.status !== 'running')
 const result = computed(() => (currentJob.value && currentJob.value.result) || null)
+const conflict = computed(() => getRadioConflict(form.interface))
+
+const bssidError = computed(() => {
+  const v = form.bssid.trim()
+  if (!v) return ''
+  return MAC_RE.test(v) ? '' : L('BSSID 格式应为 aa:bb:cc:dd:ee:ff', 'BSSID must look like aa:bb:cc:dd:ee:ff')
+})
+const clientError = computed(() => {
+  const v = form.client.trim()
+  if (!v) return ''
+  return MAC_RE.test(v) ? '' : L('客户端 MAC 格式应为 11:22:33:44:55:66', 'Client MAC must look like 11:22:33:44:55:66')
+})
 
 watch(selectedModeId, () => {
   const m = mode.value
   if (!m) return
   form.pps = m.default_pps || 0
   error.value = ''
-  if (!m.accepts_client) form.client = ''
-  if (!m.accepts_bssid) form.bssid = ''
-  if (!m.accepts_ssid) form.ssid = ''
 })
 
 async function loadAll() {
@@ -47,6 +70,8 @@ async function loadAll() {
     const [ifaceRes, modeRes] = await Promise.all([api.interfaces(), api.dosModes()])
     interfaces.value = ifaceRes.interfaces || []
     modes.value = modeRes.modes || []
+    store.interfaces = interfaces.value
+    store.recommendedInterface = ifaceRes.recommended || ''
     if (!form.interface) {
       form.interface = ifaceRes.recommended || (interfaces.value.find((i) => !i.is_uplink) || {}).name || ''
     }
@@ -54,6 +79,13 @@ async function loadAll() {
   } catch (err) {
     toastError(err)
   }
+}
+
+function onPickAp(net) {
+  form.bssid = net.bssid || ''
+  form.ssid = net.ssid || ''
+  if (net.channel) form.channel = Number(net.channel)
+  if (!form.interface && store.lastScan && store.lastScan.iface) form.interface = store.lastScan.iface
 }
 
 function askStart() {
@@ -66,6 +98,14 @@ function askStart() {
   }
   if (m.requires_bssid && !form.bssid.trim()) {
     error.value = L('该模式需要填写目标 BSSID', 'This mode requires a target BSSID')
+    return
+  }
+  if (bssidError.value) {
+    error.value = bssidError.value
+    return
+  }
+  if (clientError.value) {
+    error.value = clientError.value
     return
   }
   if (m.requires_ssid && !form.ssid.trim()) {
@@ -90,9 +130,10 @@ async function start() {
   }
   if (m.accepts_bssid) payload.bssid = form.bssid.trim()
   if (m.accepts_client) payload.client = form.client.trim()
-  if (m.accepts_ssid) payload.ssid = form.ssid
+  if (m.accepts_ssid) payload.ssid = form.ssid.trim()
   if (m.accepts_pps) payload.pps = Number(form.pps) || 0
   if (m.accepts_channel) payload.channel = Number(form.channel) || 0
+  if (form.force) payload.force = true
   try {
     const job = await api.dos(payload)
     initialJob.value = job
@@ -118,21 +159,29 @@ function statusClass(s) {
   return 'info'
 }
 
-onMounted(loadAll)
+onMounted(async () => {
+  await loadAll()
+  const runningJobs = await findRunningJobs('dos')
+  if (runningJobs.length) {
+    initialJob.value = runningJobs[0]
+    currentJob.value = runningJobs[0]
+    jobId.value = runningJobs[0].id
+  }
+})
 </script>
 
 <template>
   <section>
     <header class="page-header">
       <div>
-        <p class="eyebrow">mdk4 · IEEE 802.11 DoS</p>
-        <h1>{{ L('Wi-Fi DoS 攻击测试', 'Wi-Fi DoS Toolkit') }}</h1>
+        <p class="eyebrow">{{ L('mdk4 · IEEE 802.11 DoS', 'mdk4 · IEEE 802.11 DoS') }}</p>
+        <h1>{{ L('Wi-Fi DoS 测试', 'Wi-Fi DoS Toolkit') }}</h1>
         <p>{{ L('集成 mdk4 常见拒绝服务测试模式：DeAuth/Disassoc 泛洪、Authentication 泛洪、Beacon 泛洪、Probe 泛洪、EAPOL Start/Logoff、TKIP Michael 计数器措施攻击。每次测试都有明确的时长上限，到期自动停止并清理 monitor 接口。', 'Common mdk4 denial-of-service modes: deauth/disassoc flood, authentication flood, beacon flood, probe flood, EAPOL start/logoff and TKIP Michael countermeasure attacks. Every run is time-bounded and cleans up its monitor interface automatically.') }}</p>
       </div>
     </header>
 
     <div class="notice warning mb">
-      <span class="notice-mark">!</span>
+      <span class="notice-mark"><AppIcon name="alert" :size="14" /></span>
       <div>
         <strong>{{ L('仅限授权的安全测试', 'Authorized testing only') }}</strong>
         <p>{{ L('泛洪测试会干扰周边无线通信，甚至导致 AP/客户端重启或驱动异常。请仅在屏蔽实验室或明确授权的网络中进行，并仅针对目标 BSSID/客户端限定范围。', 'Flood tests disrupt nearby wireless traffic and may crash APs, clients or drivers. Use only in shielded labs or explicitly authorized networks, scoped to the target BSSID/client.') }}</p>
@@ -156,7 +205,7 @@ onMounted(loadAll)
           :disabled="running"
           @click="selectedModeId = m.id"
         >
-          <strong>{{ m.name }} <code class="tag">{{ m.tool }}</code></strong>
+          <strong>{{ m.name }} <code class="tag cli-flag">{{ m.tool }}</code></strong>
           <p>{{ m.description }}</p>
         </button>
       </div>
@@ -170,28 +219,44 @@ onMounted(loadAll)
             <p v-if="mode">{{ mode.tool }} · {{ mode.id }}</p>
           </div>
         </div>
+
+        <div v-if="conflict" class="notice warning mb-sm">
+          <span class="notice-mark"><AppIcon name="alert" :size="14" /></span>
+          <div>
+            <strong>{{ L('射频冲突提示', 'Radio conflict') }}</strong>
+            <p>{{ conflict.message }}</p>
+          </div>
+        </div>
+
+        <div class="row between mb">
+          <TargetApPicker @select="onPickAp" />
+          <span v-if="form.ssid" class="chip"><AppIcon name="wifi" :size="13" /><span>{{ L('目标 SSID', 'Target SSID') }}: {{ form.ssid }}</span></span>
+        </div>
+
         <div class="form-grid">
-          <label class="field">
+          <div class="field">
             <span>{{ L('无线网卡', 'Wireless interface') }}<i class="req">*</i></span>
-            <InterfaceSelect v-model="form.interface" :interfaces="interfaces" />
+            <InterfaceSelect v-model="form.interface" :interfaces="interfaces" :include-uplink="form.force" />
             <small>{{ L('将自动创建 wttmonN 监控接口，结束后删除', 'A temporary wttmonN monitor interface is created and removed afterwards') }}</small>
-          </label>
+          </div>
 
-          <label v-if="mode && mode.accepts_bssid" class="field">
+          <div v-if="mode && mode.accepts_bssid" class="field">
             <span>{{ L('目标 BSSID', 'Target BSSID') }}<i v-if="mode.requires_bssid" class="req">*</i></span>
-            <input v-model="form.bssid" type="text" class="mono" placeholder="aa:bb:cc:dd:ee:ff">
-            <small>{{ mode.requires_bssid ? L('必填', 'Required') : L('留空则作用于范围内全部 AP', 'Empty targets all APs in range') }}</small>
-          </label>
+            <input v-model="form.bssid" type="text" class="mono" :class="{ invalid: !!bssidError }" placeholder="aa:bb:cc:dd:ee:ff">
+            <small v-if="bssidError" class="field-error">{{ bssidError }}</small>
+            <small v-else>{{ mode.requires_bssid ? L('必填', 'Required') : L('留空则作用于范围内全部 AP', 'Empty targets all APs in range') }}</small>
+          </div>
 
-          <label v-if="mode && mode.accepts_client" class="field">
+          <div v-if="mode && mode.accepts_client" class="field">
             <span>{{ L('目标客户端 MAC（可选）', 'Target client MAC (optional)') }}</span>
-            <input v-model="form.client" type="text" class="mono" placeholder="11:22:33:44:55:66">
-          </label>
+            <input v-model="form.client" type="text" class="mono" :class="{ invalid: !!clientError }" placeholder="11:22:33:44:55:66">
+            <small v-if="clientError" class="field-error">{{ clientError }}</small>
+          </div>
 
-          <label v-if="mode && mode.accepts_ssid" class="field">
-            <span>{{ L('SSID', 'SSID') }}<i v-if="mode.requires_ssid" class="req">*</i></span>
+          <div v-if="mode && mode.accepts_ssid" class="field">
+            <span>SSID<i v-if="mode.requires_ssid" class="req">*</i></span>
             <input v-model="form.ssid" type="text" maxlength="32" :placeholder="mode.requires_ssid ? 'CorpWiFi' : L('留空使用随机 SSID', 'Empty = random SSIDs')">
-          </label>
+          </div>
 
           <label v-if="mode && mode.accepts_pps" class="field">
             <span>{{ L('速率 PPS（0 使用 mdk4 默认）', 'Rate PPS (0 = mdk4 default)') }}</span>
@@ -200,8 +265,8 @@ onMounted(loadAll)
           </label>
 
           <label v-if="mode && mode.accepts_channel" class="field">
-            <span>{{ L('信道（Beacon 泛洪）', 'Channel (beacon flood)') }}</span>
-            <input v-model.number="form.channel" type="number" min="1" max="165">
+            <span>{{ L('目标信道（0 = 不锁定）', 'Target channel (0 = auto)') }}</span>
+            <input v-model.number="form.channel" type="number" min="0" max="165">
           </label>
 
           <label class="field">
@@ -209,15 +274,21 @@ onMounted(loadAll)
             <input v-model.number="form.duration_sec" type="number" min="5" max="600">
             <small>{{ L('范围 5-600 秒；到期自动终止（状态记为已完成）', '5-600 seconds; auto-stops at timeout (reported as succeeded)') }}</small>
           </label>
+          <div class="field full">
+            <div class="check-row">
+              <label class="check"><input v-model="form.force" type="checkbox"> {{ L('允许占用上行链路（危险）', 'Allow uplink interface (danger)') }}</label>
+            </div>
+          </div>
         </div>
 
-        <div v-if="error" class="error-panel" style="margin-top: 14px">
+        <div v-if="error" class="error-panel mt">
           <strong>{{ L('无法启动测试', 'Cannot start test') }}</strong>
           <p>{{ error }}</p>
         </div>
         <div class="form-actions">
           <button class="button primary" type="button" :disabled="busy || running || !mode" @click="askStart">
-            {{ running ? L('测试运行中…', 'Test running…') : L('开始 DoS 测试', 'Start DoS test') }}
+            <AppIcon name="dos" :size="15" />
+            {{ running ? L('测试运行中...', 'Test running...') : L('开始 DoS 测试', 'Start DoS test') }}
           </button>
         </div>
       </div>
@@ -236,7 +307,18 @@ onMounted(loadAll)
             :initial-job="initialJob"
             @update:job="currentJob = $event"
           />
-          <div v-else class="empty">{{ L('尚未开始测试', 'No test started yet') }}</div>
+          <div v-else class="state-panel compact bare">
+            <div>
+              <div class="state-symbol"><AppIcon name="dos" :size="18" /></div>
+              <h3>{{ L('尚未开始测试', 'No test started yet') }}</h3>
+              <p>{{ L('选择上方 DoS 模式并点击“开始 DoS 测试”，实时日志与结果会显示在这里。', 'Pick a DoS mode above and click Start DoS test; live logs and results appear here.') }}</p>
+            </div>
+          </div>
+        </div>
+
+        <div v-if="finished && currentJob && currentJob.error && !result" class="error-panel">
+          <strong>{{ L('任务错误', 'Job error') }}</strong>
+          <p>{{ currentJob.error }}</p>
         </div>
 
         <div v-if="finished && result" class="card card-pad">
@@ -260,7 +342,7 @@ onMounted(loadAll)
         </div>
 
         <div class="notice info">
-          <span class="notice-mark">i</span>
+          <span class="notice-mark"><AppIcon name="info" :size="14" /></span>
           <div>
             <strong>{{ L('驱动要求', 'Driver requirements') }}</strong>
             <p>{{ L('注入能力依赖网卡驱动与 monitor 模式。若驱动不支持帧注入，mdk4 会报错或无效发送，日志中可见具体原因。也可使用“DeAuth 泛洪检测”页的 aireplay-ng 完成单个 BSSID 的 DeAuth 测试。', 'Injection depends on the driver and monitor mode. If unsupported, mdk4 logs errors or sends nothing useful. The DeAuth page offers an aireplay-ng alternative for a single BSSID.') }}</p>

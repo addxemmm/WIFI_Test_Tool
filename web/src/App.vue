@@ -1,15 +1,15 @@
 <script setup>
-import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { routes } from './router.js'
 import { L, tr, locale, toggleLocale, theme, toggleTheme } from './i18n.js'
 import { toasts, dismissToast } from './toast.js'
-import { api } from './api.js'
+import { store, startStorePolling, stopStorePolling, toggleSidebar } from './store.js'
+import AppIcon from './components/AppIcon.vue'
+import CommandPalette from './components/CommandPalette.vue'
 
 const route = useRoute()
-const connState = ref('connecting')
-const version = ref('')
-let healthTimer = null
+const paletteOpen = ref(false)
 
 const navItems = routes.filter((r) => r.meta && r.meta.nav)
 const navGroups = computed(() => {
@@ -28,33 +28,48 @@ const navGroups = computed(() => {
 
 const pageTitle = computed(() => (route.meta && route.meta.title ? tr(route.meta.title) : ''))
 
-async function ping() {
-  try {
-    const res = await api.health()
-    connState.value = 'online'
-    if (res && res.version) version.value = res.version
-  } catch (_) {
-    connState.value = 'offline'
+const apLabel = computed(() => {
+  if (store.phishing.running) return L('热点被钓鱼占用', 'AP busy (phishing)')
+  if (!store.ap.running) return L('热点未启动', 'Hotspot off')
+  return (store.ap.config && store.ap.config.ssid) || L('热点运行中', 'Hotspot on')
+})
+
+const apActive = computed(() => store.ap.running && !store.phishing.running)
+
+function onGlobalKeydown(e) {
+  if (e.key === 'Escape' && store.mobileMenuOpen) {
+    store.mobileMenuOpen = false
   }
 }
 
 onMounted(() => {
-  ping()
-  healthTimer = setInterval(ping, 15000)
+  startStorePolling()
+  document.addEventListener('keydown', onGlobalKeydown)
 })
-onUnmounted(() => clearInterval(healthTimer))
+onUnmounted(() => {
+  stopStorePolling()
+  document.removeEventListener('keydown', onGlobalKeydown)
+})
+
+watch(
+  () => route.fullPath,
+  () => {
+    store.mobileMenuOpen = false
+  },
+)
 </script>
 
 <template>
-  <div class="shell">
-    <aside class="sidebar" aria-label="Primary navigation">
+  <div class="shell" :class="{ 'sidebar-collapsed': store.sidebarCollapsed }">
+    <a class="skip-link" href="#main-content">{{ L('跳到主要内容', 'Skip to main content') }}</a>
+    <Transition name="fade">
+      <div v-if="store.mobileMenuOpen" class="sidebar-backdrop" @click="store.mobileMenuOpen = false"></div>
+    </Transition>
+
+    <aside class="sidebar" :class="{ open: store.mobileMenuOpen }" aria-label="Primary navigation">
       <router-link class="brand" to="/" :aria-label="L('WiFi Test Tool 首页', 'WiFi Test Tool home')">
-        <svg class="brand-mark" viewBox="0 0 42 42" aria-hidden="true">
-          <rect x="4" y="4" width="34" height="34" rx="10" fill="none" stroke="currentColor" stroke-width="2" />
-          <path d="M11 19a14 14 0 0 1 20 0M14.5 23.5a9 9 0 0 1 13 0M18 28a4 4 0 0 1 6 0" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" />
-          <circle cx="21" cy="32" r="1.8" fill="currentColor" />
-        </svg>
-        <span>
+        <span class="brand-mark"><AppIcon name="wifi" :size="24" /></span>
+        <span class="brand-text">
           <strong>WiFi Test Tool</strong>
           <small>{{ L('无线安全测试平台', 'Wi-Fi Security Lab') }}</small>
         </span>
@@ -70,55 +85,169 @@ onUnmounted(() => clearInterval(healthTimer))
             class="nav-link"
             active-class="active"
             :aria-current="route.name === item.name ? 'page' : undefined"
+            :title="tr(item.meta.title)"
+            @click="store.mobileMenuOpen = false"
           >
-            <svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><path :d="item.meta.icon" /></svg>
-            <span>{{ tr(item.meta.title) }}</span>
+            <AppIcon class="nav-icon" :name="item.meta.icon" :size="18" />
+            <span class="nav-label">{{ tr(item.meta.title) }}</span>
+            <span
+              v-if="item.name === 'ap' && apActive"
+              class="nav-live-dot"
+              :title="L('热点运行中', 'Hotspot running')"
+            ></span>
+            <span
+              v-if="item.name === 'phishing' && store.phishing.running"
+              class="nav-live-dot"
+              :title="L('钓鱼热点运行中', 'Phishing hotspot running')"
+            ></span>
+            <span
+              v-if="item.name === 'jobs' && store.runningJobs.length"
+              class="nav-count"
+              :title="L('运行中的任务数', 'Running jobs')"
+            >{{ store.runningJobs.length }}</span>
           </router-link>
         </template>
       </nav>
 
       <div class="sidebar-foot">
-        <div class="connection-state" :class="connState" role="status">
-          <span class="state-dot" aria-hidden="true"></span>
-          <span v-if="connState === 'online'">{{ L('后端服务在线', 'Backend online') }}</span>
-          <span v-else-if="connState === 'offline'">{{ L('后端服务离线', 'Backend offline') }}</span>
-          <span v-else>{{ L('正在连接', 'Connecting') }}</span>
+        <div class="connection-state" :class="store.connState" role="status">
+          <span class="state-dot" :class="{ pulsing: store.connState === 'online' }" aria-hidden="true"></span>
+          <span class="connection-label">
+            <span v-if="store.connState === 'online'">{{ L('后端服务在线', 'Backend online') }}</span>
+            <span v-else-if="store.connState === 'offline'">{{ L('后端服务离线', 'Backend offline') }}</span>
+            <span v-else>{{ L('正在连接', 'Connecting') }}</span>
+          </span>
         </div>
-        <p>v{{ version || '1.0.0' }} · {{ L('无状态容器控制台', 'Stateless container console') }}</p>
+        <p>v{{ store.version || '1.0.0' }} · {{ L('无状态容器控制台', 'Stateless container console') }}</p>
       </div>
     </aside>
 
     <div class="workspace">
       <header class="topbar">
         <div class="topbar-leading">
+          <button
+            class="icon-button desktop-only"
+            type="button"
+            :aria-label="store.sidebarCollapsed ? L('展开侧边栏', 'Expand sidebar') : L('收起侧边栏', 'Collapse sidebar')"
+            :title="store.sidebarCollapsed ? L('展开侧边栏', 'Expand sidebar') : L('收起侧边栏', 'Collapse sidebar')"
+            :aria-pressed="store.sidebarCollapsed"
+            @click="toggleSidebar"
+          >
+            <AppIcon name="panel" :size="18" />
+          </button>
+          <button
+            class="icon-button mobile-only"
+            type="button"
+            :aria-label="L('打开导航', 'Open navigation')"
+            :aria-expanded="store.mobileMenuOpen"
+            @click="store.mobileMenuOpen = !store.mobileMenuOpen"
+          >
+            <AppIcon name="menu" :size="18" />
+          </button>
           <div class="crumb">
-            <span>{{ L('控制台', 'Console') }}</span><b>/</b><strong>{{ pageTitle }}</strong>
+            <span class="crumb-root">{{ L('控制台', 'Console') }}</span>
+            <AppIcon class="crumb-sep" name="chevron-right" :size="12" />
+            <strong>{{ pageTitle }}</strong>
           </div>
         </div>
+
         <div class="topbar-actions">
-          <button class="text-button compact" type="button" :aria-label="L('切换语言', 'Switch language')" @click="toggleLocale">
-            {{ locale === 'zh' ? 'EN' : '中文' }}
+          <div class="live-pills">
+            <router-link
+              class="live-pill"
+              :class="{ active: apActive }"
+              to="/ap"
+              :title="L('热点管理', 'Hotspot management') + ' · ' + apLabel"
+            >
+              <span class="live-dot" :class="{ pulsing: apActive }"></span>
+              <AppIcon name="ap" :size="14" />
+              <span class="live-pill-label">{{ apLabel }}</span>
+            </router-link>
+            <router-link
+              class="live-pill"
+              :class="{ active: store.phishing.running }"
+              to="/phishing"
+              :title="L('Wi-Fi 钓鱼测试', 'Phishing test')"
+            >
+              <span class="live-dot" :class="{ pulsing: store.phishing.running }"></span>
+              <AppIcon name="phishing" :size="14" />
+              <span class="live-pill-label">
+                {{ store.phishing.running ? L('钓鱼运行中', 'Phishing on') : L('钓鱼未启动', 'Phishing off') }}
+              </span>
+            </router-link>
+            <router-link
+              class="live-pill"
+              :class="{ active: store.runningJobs.length > 0 }"
+              to="/jobs"
+              :title="L('任务中心', 'Job center')"
+            >
+              <span class="live-dot" :class="{ pulsing: store.runningJobs.length > 0 }"></span>
+              <AppIcon name="jobs" :size="14" />
+              <span class="live-pill-label">{{ store.runningJobs.length }} {{ L('任务运行中', 'running') }}</span>
+            </router-link>
+          </div>
+          <button
+            class="icon-button palette-trigger"
+            type="button"
+            :aria-label="L('打开命令面板 (Ctrl+K)', 'Open command palette (Ctrl+K)')"
+            :title="L('命令面板 (Ctrl+K)', 'Command palette (Ctrl+K)')"
+            @click="paletteOpen = true"
+          >
+            <AppIcon name="search" :size="17" />
           </button>
-          <button class="icon-button" type="button" :aria-label="L('切换主题', 'Toggle theme')" @click="toggleTheme">
-            <svg v-if="theme === 'light'" viewBox="0 0 24 24" aria-hidden="true">
-              <path d="M20 14.5A8 8 0 1 1 9.5 4a6.5 6.5 0 0 0 10.5 10.5Z" />
-            </svg>
-            <svg v-else viewBox="0 0 24 24" aria-hidden="true">
-              <path d="M12 3v2M12 19v2M3 12h2M19 12h2M5.64 5.64l1.42 1.42M16.94 16.94l1.42 1.42M18.36 5.64l-1.42 1.42M7.06 16.94l-1.42 1.42" />
-              <circle cx="12" cy="12" r="4" />
-            </svg>
+          <button
+            class="text-button compact"
+            type="button"
+            :aria-label="L('切换语言', 'Switch language')"
+            :title="L('切换语言', 'Switch language')"
+            @click="toggleLocale"
+          >
+            <AppIcon name="globe" :size="15" />
+            <span>{{ locale === 'zh' ? 'EN' : '中文' }}</span>
+          </button>
+          <button
+            class="icon-button"
+            type="button"
+            :aria-label="L('切换主题', 'Toggle theme')"
+            :title="L('切换主题', 'Toggle theme')"
+            @click="toggleTheme"
+          >
+            <AppIcon :name="theme === 'light' ? 'moon' : 'sun'" :size="18" />
           </button>
         </div>
       </header>
 
-      <main class="main" id="app">
+      <main class="main" id="main-content" tabindex="-1">
         <router-view />
       </main>
     </div>
 
-    <div class="toast-region" aria-live="polite" aria-atomic="true">
-      <div v-for="item in toasts" :key="item.id" class="toast" :class="item.type" @click="dismissToast(item.id)">
-        {{ item.message }}
+    <CommandPalette v-model:open="paletteOpen" />
+
+    <div class="toast-region" aria-live="polite" aria-atomic="false">
+      <div
+        v-for="item in toasts"
+        :key="item.id"
+        class="toast"
+        :class="item.type"
+        :role="item.type === 'error' ? 'alert' : 'status'"
+        tabindex="0"
+        :aria-label="item.message"
+        @click="dismissToast(item.id)"
+        @keydown.enter.prevent="dismissToast(item.id)"
+        @keydown.space.prevent="dismissToast(item.id)"
+        @keydown.esc.prevent="dismissToast(item.id)"
+      >
+        <AppIcon :name="item.type === 'error' ? 'alert' : item.type === 'info' ? 'info' : 'check'" :size="16" />
+        <span class="toast-text">{{ item.message }}</span>
+        <button
+          class="toast-close"
+          type="button"
+          :aria-label="L('关闭通知', 'Dismiss notification')"
+          @click.stop="dismissToast(item.id)"
+        >
+          <AppIcon name="close" :size="13" />
+        </button>
       </div>
     </div>
   </div>
