@@ -2,9 +2,21 @@
 
 package sysop
 
-import "os/exec"
+import (
+	"os"
+	"os/exec"
+	"time"
+)
 
-func configureProcess(_ *exec.Cmd) {}
+func configureProcess(cmd *exec.Cmd) {
+	cmd.Cancel = func() error {
+		if cmd.Process == nil {
+			return os.ErrProcessDone
+		}
+		return cmd.Process.Kill()
+	}
+	cmd.WaitDelay = 3 * time.Second
+}
 
 // InterruptProcess force-kills the process on platforms without process groups.
 func InterruptProcess(cmd *exec.Cmd) { KillProcess(cmd) }

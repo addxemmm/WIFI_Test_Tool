@@ -4,6 +4,7 @@ package config
 
 import (
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -23,6 +24,7 @@ type APNetConfig struct {
 // Config is the complete runtime configuration.
 type Config struct {
 	ListenAddr    string
+	APIToken      string
 	DataDir       string
 	RunDir        string
 	CapturesDir   string
@@ -44,8 +46,14 @@ type Config struct {
 func Load() Config {
 	dataDir := env("WIFI_DATA_DIR", "/data")
 	runDir := env("WIFI_RUN_DIR", "/run/wifi-test-tool")
+	apIP := env("WIFI_AP_IP", "192.168.12.1")
+	if net.ParseIP(apIP).To4() == nil {
+		apIP = "192.168.12.1"
+	}
+	defaultStart, defaultEnd := defaultDHCPRange(apIP)
 	return Config{
 		ListenAddr:    env("WIFI_LISTEN", "0.0.0.0:18080"),
+		APIToken:      env("WIFI_API_TOKEN", ""),
 		DataDir:       dataDir,
 		RunDir:        runDir,
 		CapturesDir:   env("WIFI_CAPTURES_DIR", filepath.Join(dataDir, "captures")),
@@ -55,19 +63,29 @@ func Load() Config {
 		BuiltinWords:  env("WIFI_BUILTIN_WORDLIST", "/usr/share/wifi-test-tool/wordlists/common-wifi.txt"),
 		MaxUpload:     64 << 20,
 		ToolsDir:      env("WIFI_TOOLS_DIR", "/usr/share/wifi-test-tool"),
-		PortalPort:    envInt("WIFI_PORTAL_PORT", 80),
+		PortalPort:    envPort("WIFI_PORTAL_PORT", 80),
 		HostapdBin:    env("WIFI_HOSTAPD", "hostapd"),
 		DnsmasqBin:    env("WIFI_DNSMASQ", "dnsmasq"),
 		HostapdCliBin: env("WIFI_HOSTAPD_CLI", "hostapd_cli"),
 		ShutdownGrace: 10 * time.Second,
 		APNet: APNetConfig{
-			IP:        env("WIFI_AP_IP", "192.168.12.1"),
+			IP:        apIP,
 			Prefix:    24,
 			Netmask:   "255.255.255.0",
-			DHCPStart: env("WIFI_AP_DHCP_START", "192.168.12.10"),
-			DHCPEnd:   env("WIFI_AP_DHCP_END", "192.168.12.200"),
+			DHCPStart: env("WIFI_AP_DHCP_START", defaultStart),
+			DHCPEnd:   env("WIFI_AP_DHCP_END", defaultEnd),
 		},
 	}
+}
+
+// defaultDHCPRange derives the DHCP pool from the AP IP's /24 prefix. Invalid
+// or non-IPv4 addresses fall back to the 192.168.12.0/24 defaults.
+func defaultDHCPRange(apIP string) (string, string) {
+	if v4 := net.ParseIP(strings.TrimSpace(apIP)).To4(); v4 != nil {
+		prefix := fmt.Sprintf("%d.%d.%d", v4[0], v4[1], v4[2])
+		return prefix + ".10", prefix + ".200"
+	}
+	return "192.168.12.10", "192.168.12.200"
 }
 
 // EnsureDirs creates runtime and data directories.
@@ -88,9 +106,10 @@ func env(key, fallback string) string {
 	return fallback
 }
 
-func envInt(key string, fallback int) int {
+// envPort parses a TCP port in 1..65535, falling back otherwise.
+func envPort(key string, fallback int) int {
 	if v := strings.TrimSpace(os.Getenv(key)); v != "" {
-		if n, err := strconv.Atoi(v); err == nil && n > 0 {
+		if n, err := strconv.Atoi(v); err == nil && n >= 1 && n <= 65535 {
 			return n
 		}
 	}

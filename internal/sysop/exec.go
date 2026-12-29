@@ -39,11 +39,22 @@ type ExecRunner struct{}
 func ConfigureProcess(cmd *exec.Cmd) { configureProcess(cmd) }
 
 // NewCommand creates an exec.Cmd configured for process-group lifecycle.
+// Cancelling ctx force-kills the whole process group.
 func NewCommand(ctx context.Context, env []string, name string, args ...string) *exec.Cmd {
 	cmd := exec.CommandContext(ctx, name, args...)
 	if len(env) > 0 {
 		cmd.Env = append(os.Environ(), env...)
 	}
+	configureProcess(cmd)
+	return cmd
+}
+
+// NewManagedCommand creates an exec.Cmd bound to no context. Callers manage
+// shutdown themselves (for example sending SIGINT first for a graceful flush)
+// instead of racing CommandContext cancellation. The process still runs in its
+// own process group with Cancel/WaitDelay configured by the platform.
+func NewManagedCommand(name string, args ...string) *exec.Cmd {
+	cmd := exec.Command(name, args...)
 	configureProcess(cmd)
 	return cmd
 }

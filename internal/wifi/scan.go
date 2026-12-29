@@ -17,6 +17,7 @@ type RSNInfo struct {
 	Present         bool     `json:"present"`
 	Version         int      `json:"version,omitempty"`
 	GroupCipher     string   `json:"group_cipher,omitempty"`
+	GroupMgmtCipher string   `json:"group_mgmt_cipher,omitempty"`
 	PairwiseCiphers []string `json:"pairwise_ciphers,omitempty"`
 	AuthSuites      []string `json:"auth_suites,omitempty"`
 	MFP             string   `json:"mfp,omitempty"` // required | capable
@@ -49,14 +50,15 @@ type ScanFinding struct {
 
 // Network is one discovered BSS.
 type Network struct {
-	SSID          string             `json:"ssid"`
-	BSSID         string             `json:"bssid"`
-	Hidden        bool               `json:"hidden"`
-	Channel       int                `json:"channel"`
-	FreqMHz       int                `json:"freq_mhz"`
-	Band          string             `json:"band"`
-	SignalDBm     int                `json:"signal_dbm"`
-	SignalPercent int                `json:"signal_percent"`
+	SSID          string `json:"ssid"`
+	BSSID         string `json:"bssid"`
+	Hidden        bool   `json:"hidden"`
+	Channel       int    `json:"channel"`
+	FreqMHz       int    `json:"freq_mhz"`
+	Band          string `json:"band"`
+	SignalDBm     int    `json:"signal_dbm"`
+	SignalPercent int    `json:"signal_percent"`
+	hasSignal     bool
 	Privacy       bool               `json:"privacy"`
 	Capability    string             `json:"capability,omitempty"`
 	RSN           *RSNInfo           `json:"rsn,omitempty"`
@@ -86,7 +88,7 @@ func ParseIWScan(output string) []Network {
 	var rsn, wpa *RSNInfo
 	var wps *WPSInfo
 	section := ""
-	ht, vht, he := false, false, false
+	ht, vht, he, eht := false, false, false, false
 
 	finalize := func() {
 		if cur == nil {
@@ -99,7 +101,11 @@ func ParseIWScan(output string) []Network {
 			cur.Band = BandFromFreq(cur.FreqMHz)
 		}
 		cur.Hidden = cur.SSID == ""
-		cur.SignalPercent = SignalPercent(cur.SignalDBm)
+		if cur.hasSignal {
+			cur.SignalPercent = SignalPercent(cur.SignalDBm)
+		} else {
+			cur.SignalPercent = 0
+		}
 		cur.RSN = rsn
 		cur.WPA = wpa
 		cur.WPSInfo = wps
@@ -107,8 +113,14 @@ func ParseIWScan(output string) []Network {
 			cur.WPS = true
 		}
 		switch {
+		case eht:
+			cur.Generation = "Wi-Fi 7 (EHT)"
 		case he:
-			cur.Generation = "Wi-Fi 6 (HE)"
+			if cur.Band == "6 GHz" || cur.FreqMHz >= 5925 {
+				cur.Generation = "Wi-Fi 6E (HE)"
+			} else {
+				cur.Generation = "Wi-Fi 6 (HE)"
+			}
 		case vht:
 			cur.Generation = "Wi-Fi 5 (VHT)"
 		case ht:
@@ -119,7 +131,7 @@ func ParseIWScan(output string) []Network {
 		cur.Security = EvaluateNetwork(*cur)
 		nets = append(nets, *cur)
 		cur, rsn, wpa, wps, section = nil, nil, nil, nil, ""
-		ht, vht, he = false, false, false
+		ht, vht, he, eht = false, false, false, false
 	}
 
 	for _, raw := range strings.Split(output, "\n") {
@@ -139,6 +151,7 @@ func ParseIWScan(output string) []Network {
 			section = ""
 		case strings.HasPrefix(trimmed, "signal:"):
 			cur.SignalDBm = parseLeadingFloatInt(strings.TrimPrefix(trimmed, "signal:"))
+			cur.hasSignal = true
 			section = ""
 		case strings.HasPrefix(trimmed, "capability:"):
 			cap := strings.TrimSpace(strings.TrimPrefix(trimmed, "capability:"))
@@ -149,7 +162,7 @@ func ParseIWScan(output string) []Network {
 			cur.Privacy = strings.Contains(cap, "Privacy")
 			section = ""
 		case strings.HasPrefix(trimmed, "SSID:"):
-			val := strings.TrimSpace(strings.TrimPrefix(trimmed, "SSID:"))
+			val := unescapeIWSSID(strings.TrimSpace(strings.TrimPrefix(trimmed, "SSID:")))
 			if val != "" {
 				if cur.SSID == "" {
 					cur.SSID = val
@@ -187,6 +200,9 @@ func ParseIWScan(output string) []Network {
 		case strings.HasPrefix(trimmed, "HE capabilities") || strings.HasPrefix(trimmed, "HE Operation") || strings.HasPrefix(trimmed, "HE IEs"):
 			he = true
 			section = ""
+		case strings.HasPrefix(trimmed, "EHT capabilities") || strings.HasPrefix(trimmed, "EHT Operation") || strings.HasPrefix(trimmed, "EHT IEs"):
+			eht = true
+			section = ""
 		case strings.HasPrefix(trimmed, "*"):
 			switch section {
 			case "RSN":
@@ -220,7 +236,7 @@ func ParseIWScan(output string) []Network {
 	out := make([]Network, 0, len(nets))
 	for _, n := range nets {
 		if idx, ok := best[n.BSSID]; ok {
-			if n.SignalDBm > out[idx].SignalDBm {
+			if strongerSignal(n, out[idx]) {
 				out[idx] = n
 			}
 			continue
@@ -229,12 +245,75 @@ func ParseIWScan(output string) []Network {
 		out = append(out, n)
 	}
 	sort.SliceStable(out, func(i, j int) bool {
-		if out[i].SignalDBm != out[j].SignalDBm {
-			return out[i].SignalDBm > out[j].SignalDBm
+		a, b := out[i], out[j]
+		if a.hasSignal != b.hasSignal {
+			return a.hasSignal
 		}
-		return out[i].SSID < out[j].SSID
+		if a.SignalDBm != b.SignalDBm {
+			return a.SignalDBm > b.SignalDBm
+		}
+		return a.SSID < b.SSID
 	})
 	return out
+}
+
+// strongerSignal reports whether candidate should replace current for the
+// same BSSID. An observation with a real signal always beats one without.
+func strongerSignal(candidate, current Network) bool {
+	if candidate.hasSignal != current.hasSignal {
+		return candidate.hasSignal
+	}
+	if !candidate.hasSignal {
+		return false
+	}
+	return candidate.SignalDBm > current.SignalDBm
+}
+
+// unescapeIWSSID decodes the \xNN escapes printed by iw for non-printable
+// SSID bytes. An SSID made only of NUL bytes is treated as hidden ("").
+func unescapeIWSSID(raw string) string {
+	if !strings.Contains(raw, `\x`) {
+		return raw
+	}
+	out := make([]byte, 0, len(raw))
+	for i := 0; i < len(raw); i++ {
+		if raw[i] == '\\' && i+3 < len(raw) && raw[i+1] == 'x' {
+			if hi, ok1 := hexVal(raw[i+2]); ok1 {
+				if lo, ok2 := hexVal(raw[i+3]); ok2 {
+					out = append(out, hi<<4|lo)
+					i += 3
+					continue
+				}
+			}
+		}
+		out = append(out, raw[i])
+	}
+	if len(out) > 0 {
+		allZero := true
+		for _, b := range out {
+			if b != 0 {
+				allZero = false
+				break
+			}
+		}
+		if allZero {
+			return ""
+		}
+	}
+	return string(out)
+}
+
+func hexVal(c byte) (byte, bool) {
+	switch {
+	case c >= '0' && c <= '9':
+		return c - '0', true
+	case c >= 'a' && c <= 'f':
+		return c - 'a' + 10, true
+	case c >= 'A' && c <= 'F':
+		return c - 'A' + 10, true
+	default:
+		return 0, false
+	}
 }
 
 func parseWPSLine(info *WPSInfo, text string) {
@@ -303,11 +382,18 @@ func parseRSNLine(info *RSNInfo, text string) {
 	value = strings.TrimSpace(value)
 	switch key {
 	case "Version":
-		info.Version, _ = strconv.Atoi(strings.Fields(value)[0])
+		if fields := strings.Fields(value); len(fields) > 0 {
+			info.Version, _ = strconv.Atoi(fields[0])
+		}
 	case "Group cipher":
 		fields := strings.Fields(value)
 		if len(fields) > 0 {
 			info.GroupCipher = fields[0]
+		}
+	case "Group management cipher":
+		fields := strings.Fields(value)
+		if len(fields) > 0 {
+			info.GroupMgmtCipher = fields[0]
 		}
 	case "Pairwise ciphers":
 		for _, f := range strings.Fields(value) {
@@ -379,6 +465,16 @@ func Scan(ctx context.Context, runner sysop.Runner, probe Probe, iface string) (
 	}
 	if info.Type == "AP" || info.Type == "ap" {
 		return ScanResult{}, &ConflictError{Message: fmt.Sprintf("interface %s is running as an access point; stop the hotspot before scanning", iface)}
+	}
+	// Hold the PHY lease while scanning so a scan never clobbers an active
+	// monitor/WIDS/handshake/DoS job on the same radio. Resolution is
+	// best-effort to stay compatible with minimal test runners.
+	if phy, phyErr := ResolvePHY(ctx, runner, iface); phyErr == nil && phy != "" {
+		release, resErr := ReservePHY(phy, "scan:"+iface)
+		if resErr != nil {
+			return ScanResult{}, resErr
+		}
+		defer release()
 	}
 	if err := EnsureUp(ctx, runner, iface); err != nil {
 		return ScanResult{}, err

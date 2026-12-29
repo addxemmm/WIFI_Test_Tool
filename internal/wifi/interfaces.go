@@ -39,8 +39,13 @@ type Interface struct {
 	IPv4     []string `json:"ipv4,omitempty"`
 	USB      *USBInfo `json:"usb,omitempty"`
 	IsUplink bool     `json:"is_uplink"`
+	BusyBy   string   `json:"busy_by,omitempty"`
 	Virtual  bool     `json:"virtual,omitempty"`
 }
+
+// InterfaceInfo is an alias for Interface for callers using the descriptive
+// name.
+type InterfaceInfo = Interface
 
 // InterfacesResult is the list of wireless interfaces plus a recommendation.
 type InterfacesResult struct {
@@ -73,18 +78,23 @@ func (p Probe) runner() sysop.Runner {
 	return sysop.ExecRunner{}
 }
 
+var (
+	defaultSysRoot  = "/sys"
+	defaultProcRoot = "/proc"
+)
+
 func (p Probe) sysRoot() string {
 	if p.SysRoot != "" {
 		return p.SysRoot
 	}
-	return "/sys"
+	return defaultSysRoot
 }
 
 func (p Probe) procRoot() string {
 	if p.ProcRoot != "" {
 		return p.ProcRoot
 	}
-	return "/proc"
+	return defaultProcRoot
 }
 
 // ParseIWDev parses `iw dev` output into interfaces.
@@ -195,9 +205,15 @@ func (p Probe) List(ctx context.Context) (InterfacesResult, error) {
 		}
 		it.USB = p.usbInfoForInterface(sysRoot, name)
 		it.IsUplink = name == uplink
-		switch it.Type {
-		case "monitor", "AP", "ap", "P2P-device", "mesh point":
-			it.Virtual = it.Type == "monitor"
+		it.Virtual = it.Type == "monitor"
+		if it.PHY != "" {
+			phyKey := it.PHY
+			if strings.HasPrefix(phyKey, "phy#") {
+				phyKey = "phy" + strings.TrimPrefix(phyKey, "phy#")
+			}
+			if owner, ok := PHYOwner(phyKey); ok {
+				it.BusyBy = owner
+			}
 		}
 		result.Interfaces = append(result.Interfaces, it)
 	}
@@ -217,16 +233,35 @@ func (p Probe) List(ctx context.Context) (InterfacesResult, error) {
 		if it.IsUplink {
 			continue
 		}
-		if it.Type == "monitor" {
+		if it.Type == "monitor" || it.Type == "P2P-device" {
 			continue
 		}
 		result.Recommended = it.Name
 		break
 	}
-	if result.Recommended == "" && len(result.Interfaces) > 0 {
-		result.Recommended = result.Interfaces[0].Name
-	}
+	// Never recommend the uplink interface.
 	return result, nil
+}
+
+// RejectIfUplink returns a ConflictError when iface carries the default route
+// and force is false.
+func RejectIfUplink(ctx context.Context, runner sysop.Runner, iface string, force bool) error {
+	if err := ValidateInterfaceName(iface); err != nil {
+		return err
+	}
+	if force {
+		return nil
+	}
+	res, err := Probe{Runner: runner}.List(ctx)
+	if err != nil {
+		return err
+	}
+	for _, it := range res.Interfaces {
+		if it.Name == iface && it.IsUplink {
+			return &ConflictError{Message: fmt.Sprintf("interface %s carries the default route; using it for hotspot/monitor mode may drop the management connection (set force=true to override)", iface)}
+		}
+	}
+	return nil
 }
 
 // GetInterface returns one wireless interface by name.
@@ -269,6 +304,10 @@ func (p Probe) wirelessNames() []string {
 	for _, e := range entries {
 		name := e.Name()
 		if _, err := os.Stat(filepath.Join(p.sysRoot(), "class", "net", name, "wireless")); err == nil {
+			names = append(names, name)
+			continue
+		}
+		if _, err := os.Stat(filepath.Join(p.sysRoot(), "class", "net", name, "phy80211")); err == nil {
 			names = append(names, name)
 		}
 	}
@@ -317,23 +356,33 @@ func (p Probe) DefaultRouteInterface() string {
 	if err != nil {
 		return ""
 	}
+	bestIface := ""
+	bestMetric := 0
 	for i, line := range strings.Split(string(data), "\n") {
 		if i == 0 {
 			continue
 		}
 		fields := strings.Fields(line)
-		if len(fields) < 4 {
+		if len(fields) < 7 {
 			continue
 		}
 		if fields[1] != "00000000" {
 			continue
 		}
 		flags, err := strconv.ParseInt(fields[3], 16, 32)
-		if err == nil && flags&0x2 != 0 {
-			return fields[0]
+		if err != nil || flags&0x1 == 0 { // require RTF_UP
+			continue
+		}
+		metric, err := strconv.Atoi(fields[6])
+		if err != nil {
+			continue
+		}
+		if bestIface == "" || metric < bestMetric {
+			bestIface = fields[0]
+			bestMetric = metric
 		}
 	}
-	return ""
+	return bestIface
 }
 
 // ListUSBAdapters returns USB Wi-Fi adapters discovered via sysfs.
@@ -362,6 +411,8 @@ func ListUSBAdapters(sysRoot string) []USBAdapter {
 		for _, ne := range netEntries {
 			if _, err := os.Stat(filepath.Join(netDir, ne.Name(), "wireless")); err == nil {
 				ifaces = append(ifaces, ne.Name())
+			} else if _, err := os.Stat(filepath.Join(netDir, ne.Name(), "phy80211")); err == nil {
+				ifaces = append(ifaces, ne.Name())
 			}
 		}
 		if len(ifaces) == 0 {
@@ -371,11 +422,12 @@ func ListUSBAdapters(sysRoot string) []USBAdapter {
 		parentDir := filepath.Join(base, parent)
 		vid := strings.ToLower(readTrim(filepath.Join(parentDir, "idVendor")))
 		pid := strings.ToLower(readTrim(filepath.Join(parentDir, "idProduct")))
-		key := vid + ":" + pid
-		if seen[key] {
+		// Deduplicate by USB device (BusPath), not VID:PID, so two identical
+		// dongles are both reported.
+		if seen[parent] {
 			continue
 		}
-		seen[key] = true
+		seen[parent] = true
 		driver := ""
 		if link, err := filepath.EvalSymlinks(filepath.Join(base, entry, "driver")); err == nil {
 			driver = filepath.Base(link)

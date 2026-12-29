@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -39,6 +40,8 @@ func main() {
 	apiServer := api.New(cfg, wifitesttool.Version, jobs, apManager, portal, atk, comp, sys, runner)
 	handler := webui.Handler(apiServer.Handler())
 
+	baseCtx, cancelBase := context.WithCancel(context.Background())
+	defer cancelBase()
 	srv := &http.Server{
 		Addr:              cfg.ListenAddr,
 		Handler:           handler,
@@ -46,6 +49,9 @@ func main() {
 		ReadTimeout:       60 * time.Second,
 		WriteTimeout:      300 * time.Second,
 		IdleTimeout:       120 * time.Second,
+		BaseContext: func(net.Listener) context.Context {
+			return baseCtx
+		},
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -68,9 +74,13 @@ func main() {
 
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	portal.Shutdown(shutdownCtx)
-	apManager.Shutdown(shutdownCtx)
+	// Stop accepting new requests and cancel in-flight HTTP handlers first,
+	// then drain the portal, AP engine and background jobs.
+	cancelBase()
 	if err := srv.Shutdown(shutdownCtx); err != nil {
 		log.Printf("http shutdown: %v", err)
 	}
+	portal.Shutdown(shutdownCtx)
+	apManager.Shutdown(shutdownCtx)
+	jobs.Shutdown(shutdownCtx)
 }

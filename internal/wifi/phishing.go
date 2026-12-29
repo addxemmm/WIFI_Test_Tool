@@ -74,16 +74,42 @@ type PhishingStatus struct {
 
 // PortalManager runs the evil-twin hotspot and captive portal HTTP server.
 type PortalManager struct {
-	ap   *APManager
-	cfg  config.Config
-	mu   sync.Mutex
-	req  *PhishingRequest
-	srv  *http.Server
-	ln   net.Listener
-	url  string
-	at   time.Time
-	subs []Submission
-	seq  int
+	ap     *APManager
+	cfg    config.Config
+	mu     sync.Mutex
+	active bool
+	errMsg string
+	req    *PhishingRequest
+	srv    *http.Server
+	ln     net.Listener
+	url    string
+	at     time.Time
+	subs   []Submission
+	seq    int
+}
+
+// IsActive reports whether this manager owns the currently running hotspot
+// and portal server. If the underlying AP exited it reconciles ownership and
+// closes the portal server.
+func (p *PortalManager) IsActive() bool {
+	p.mu.Lock()
+	active := p.active
+	if active && !p.ap.IsRunning() {
+		p.active = false
+		p.errMsg = "hotspot session ended"
+		srv, ln := p.srv, p.ln
+		p.srv, p.ln = nil, nil
+		p.mu.Unlock()
+		if srv != nil {
+			_ = srv.Close()
+		}
+		if ln != nil {
+			_ = ln.Close()
+		}
+		return false
+	}
+	p.mu.Unlock()
+	return active
 }
 
 // NewPortalManager creates a portal manager sharing the AP engine.
@@ -126,10 +152,29 @@ func (p *PortalManager) Start(ctx context.Context, req PhishingRequest) (Phishin
 	req.Band, req.Channel = band, channel
 
 	p.mu.Lock()
-	defer p.mu.Unlock()
-	if p.req != nil {
-		p.stopLocked()
+	if p.ap.IsRunning() && !p.active {
+		p.mu.Unlock()
+		return PhishingStatus{}, &ConflictError{Message: "a normal hotspot is already running; stop it before starting phishing mode"}
 	}
+	wasActive := p.active
+	var oldSrv *http.Server
+	if wasActive {
+		oldSrv = p.srv
+		p.srv = nil
+		p.ln = nil
+		p.active = false
+	}
+	p.mu.Unlock()
+
+	if wasActive {
+		if oldSrv != nil {
+			shutdownCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			_ = oldSrv.Shutdown(shutdownCtx)
+			cancel()
+		}
+		p.ap.Stop(context.Background())
+	}
+
 	_, err = p.ap.StartCaptive(ctx, APConfig{
 		Interface: req.Interface,
 		SSID:      req.SSID,
@@ -164,6 +209,7 @@ func (p *PortalManager) Start(ctx context.Context, req PhishingRequest) (Phishin
 		WriteTimeout:      15 * time.Second,
 		IdleTimeout:       60 * time.Second,
 	}
+	p.mu.Lock()
 	p.req = &req
 	p.srv = srv
 	p.ln = ln
@@ -171,50 +217,127 @@ func (p *PortalManager) Start(ctx context.Context, req PhishingRequest) (Phishin
 	p.at = time.Now()
 	p.subs = nil
 	p.seq = 0
+	p.active = true
+	p.errMsg = ""
+	p.mu.Unlock()
 	go func() {
 		_ = srv.Serve(ln)
 	}()
-	return p.statusLocked(), nil
+	return p.status(ctx), nil
 }
 
-// Stop shuts down the portal and hotspot.
+// Stop shuts down the portal and hotspot it owns. A normal AP started outside
+// phishing mode is never stopped.
 func (p *PortalManager) Stop(ctx context.Context) PhishingStatus {
 	p.mu.Lock()
-	defer p.mu.Unlock()
-	p.stopLocked()
-	return p.statusLocked()
-}
-
-func (p *PortalManager) stopLocked() {
-	if p.srv != nil {
+	srv := p.srv
+	p.srv = nil
+	p.ln = nil
+	wasActive := p.active
+	p.active = false
+	p.errMsg = ""
+	p.mu.Unlock()
+	if srv != nil {
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		_ = p.srv.Shutdown(shutdownCtx)
+		_ = srv.Shutdown(shutdownCtx)
 		cancel()
-		p.srv = nil
-		p.ln = nil
 	}
-	p.ap.Stop(context.Background())
-	// Keep the last config/submissions available for review; Running=false.
+	if wasActive {
+		p.ap.Stop(context.Background())
+	}
+	return p.status(ctx)
 }
 
 // Shutdown stops the portal permanently.
 func (p *PortalManager) Shutdown(ctx context.Context) {
 	p.mu.Lock()
-	defer p.mu.Unlock()
-	p.stopLocked()
+	srv := p.srv
+	p.srv = nil
+	p.ln = nil
+	wasActive := p.active
+	p.active = false
+	p.errMsg = ""
+	p.mu.Unlock()
+	if srv != nil {
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		_ = srv.Shutdown(shutdownCtx)
+		cancel()
+	}
+	if wasActive {
+		stopCtx := ctx
+		if stopCtx == nil {
+			stopCtx = context.Background()
+		}
+		p.ap.Stop(stopCtx)
+	}
 }
 
-// Status returns the portal state, clients and submissions.
+// Status returns the portal state, clients and submissions. The AP status
+// query runs without holding p.mu so a slow hostapd_cli call cannot block
+// portal operations.
 func (p *PortalManager) Status(ctx context.Context) PhishingStatus {
+	return p.status(ctx)
+}
+
+func (p *PortalManager) status(ctx context.Context) PhishingStatus {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	p.mu.Lock()
+	st, needAP, srvAt := p.snapshotLocked()
+	p.mu.Unlock()
+	if !needAP {
+		return st
+	}
+	apStatus := p.ap.Status(ctx)
+	if apStatus.Running {
+		st.Running = true
+		st.State = "running"
+		st.Clients = apStatus.Clients
+		return st
+	}
+	errMsg := apStatus.Error
+	if errMsg == "" {
+		errMsg = "hotspot session ended"
+	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	return p.statusLocked()
+	if p.srv != srvAt || p.srv == nil {
+		// Portal was stopped or restarted while the AP status was queried.
+		st.Running = false
+		st.State = "stopped"
+		st.Error = ""
+		if p.errMsg != "" {
+			st.State = "error"
+			st.Error = p.errMsg
+		}
+		return st
+	}
+	// The underlying hotspot exited: release ownership and close the portal
+	// server so no listener is left behind.
+	p.active = false
+	p.errMsg = errMsg
+	srv, ln := p.srv, p.ln
+	p.srv, p.ln = nil, nil
+	if srv != nil {
+		_ = srv.Close()
+	}
+	if ln != nil {
+		_ = ln.Close()
+	}
+	st.Running = false
+	st.State = "error"
+	st.Error = errMsg
+	return st
 }
 
-func (p *PortalManager) statusLocked() PhishingStatus {
-	st := PhishingStatus{State: "stopped", Clients: []Client{}, Submissions: []Submission{}}
+// snapshotLocked builds the status payload without querying the AP. Caller
+// must hold p.mu. needAP reports whether the caller should query ap.Status
+// after unlocking.
+func (p *PortalManager) snapshotLocked() (st PhishingStatus, needAP bool, srvAt *http.Server) {
+	st = PhishingStatus{State: "stopped", Clients: []Client{}, Submissions: []Submission{}}
 	if p.req == nil {
-		return st
+		return st, false, nil
 	}
 	url := p.url
 	st.Config = &PhishingConfigPublic{
@@ -234,22 +357,13 @@ func (p *PortalManager) statusLocked() PhishingStatus {
 	sort.SliceStable(subs, func(i, j int) bool { return subs[i].ID < subs[j].ID })
 	st.Submissions = subs
 	if p.srv == nil {
-		return st
-	}
-	apStatus := p.ap.Status(context.Background())
-	if !apStatus.Running {
-		st.State = "error"
-		st.Error = apStatus.Error
-		if st.Error == "" {
-			st.Error = "hotspot session ended"
+		if p.errMsg != "" {
+			st.State = "error"
+			st.Error = p.errMsg
 		}
-		st.State = "stopped"
-		return st
+		return st, false, nil
 	}
-	st.Running = true
-	st.State = "running"
-	st.Clients = apStatus.Clients
-	return st
+	return st, true, p.srv
 }
 
 func (p *PortalManager) runningTitle() string {
@@ -353,7 +467,6 @@ func truncate(s string, max int) string {
 // RenderPortalPage renders a self-contained captive portal page for a template.
 func RenderPortalPage(templateID, ssid, title string) string {
 	escSSID := html.EscapeString(ssid)
-	escTitle := html.EscapeString(title)
 	heading, subtitle, fieldLabel, placeholder, button := "Wi-Fi 认证", "请输入 Wi-Fi 密码以连接网络", "Wi-Fi 密码", "请输入密码", "连接"
 	switch templateID {
 	case "firmware-upgrade":
@@ -369,9 +482,10 @@ func RenderPortalPage(templateID, ssid, title string) string {
 		placeholder = "请输入 Wi-Fi 密码"
 		button = "重新连接"
 	}
-	if strings.TrimSpace(title) != "" {
-		heading = escTitle
+	if t := strings.TrimSpace(title); t != "" {
+		heading = t
 	}
+	escHeading := html.EscapeString(heading)
 	field := "password"
 	if tpl, ok := templateByID(templateID); ok {
 		field = tpl.Field
@@ -379,7 +493,7 @@ func RenderPortalPage(templateID, ssid, title string) string {
 	return `<!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>` + heading + `</title>
+<title>` + escHeading + `</title>
 <style>
 *{box-sizing:border-box}
 body{margin:0;min-height:100vh;display:grid;place-items:center;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;background:linear-gradient(160deg,#0b1f33 0%,#12304a 55%,#0e3a33 100%);color:#12283a;padding:24px}
@@ -398,7 +512,7 @@ button{width:100%;height:46px;margin-top:16px;border:0;border-radius:11px;backgr
 </style></head><body>
 <div class="card">
   <span class="badge"><i></i>安全认证</span>
-  <h1>` + escTitle + `</h1>
+  <h1>` + escHeading + `</h1>
   <p class="sub">` + subtitle + `</p>
   <div class="ssid">当前网络：<b>` + escSSID + `</b></div>
   <form method="post" action="/submit" autocomplete="off">

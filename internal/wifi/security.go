@@ -127,6 +127,7 @@ func EvaluateNetwork(n Network) SecurityAssessment {
 	// WPS.
 	if n.WPS || n.WPSInfo != nil {
 		detail := "WPS PIN 认证可能被离线或在线暴力破解，从而获取 Wi-Fi 密码。"
+		wpsSeverity := "medium"
 		if info := n.WPSInfo; info != nil {
 			var parts []string
 			if info.State != "" {
@@ -144,8 +145,15 @@ func EvaluateNetwork(n Network) SecurityAssessment {
 			if len(parts) > 0 {
 				detail += "（" + strings.Join(parts, "；") + "）"
 			}
+			switch {
+			case info.Locked:
+				wpsSeverity = "low"
+			case info.SelectedRegistrar:
+				wpsSeverity = "high"
+				detail += "（当前设备正在作为 Active Registrar 接受 WPS 配网）"
+			}
 		}
-		add("medium", "wps_enabled", "WPS 已启用", detail,
+		add(wpsSeverity, "wps_enabled", "WPS 已启用", detail,
 			"在 AP 管理界面关闭 WPS (Wi-Fi Protected Setup)。")
 	}
 
@@ -156,19 +164,27 @@ func EvaluateNetwork(n Network) SecurityAssessment {
 	} else if (rsn != nil && rsn.MFP == "capable") || (wpa != nil && wpa.MFP == "capable") {
 		mfp = "capable"
 	}
-	if mfp != "required" {
+	has6GHzAuth := sae || owe || ent
+	on6GHz := n.Band == "6 GHz" || n.FreqMHz >= 5925
+	if mfp != "required" || (on6GHz && !has6GHzAuth) {
 		detail := "未强制管理帧保护 (PMF)，热点与客户端可能遭受 DeAuth/Disassoc 泛洪断网。"
 		if mfp == "capable" {
 			detail = "热点声明支持 PMF (MFP-capable) 但未强制启用 (MFP-required)，仍可能协商不使用管理帧保护。"
 		}
-		if sae {
-			add("medium", "pmf_not_required", "PMF 未强制启用",
-				"WPA3-SAE 网络应强制启用 802.11w (PMF) 以抵御 DeAuth/管理帧攻击："+detail,
-				"启用 PMF (ieee80211w=2)。")
-		} else {
-			add("low", "pmf_not_required", "未强制启用 PMF (802.11w)", detail,
-				"启用 PMF (ieee80211w=2)，或在客户端侧支持 802.11w。")
+		severity := "low"
+		switch {
+		case on6GHz && !(has6GHzAuth && mfp == "required"):
+			severity = "high"
+			detail = "6 GHz 频段要求 WPA3-SAE/OWE/Enterprise 且强制启用 PMF (MFP-required)：" + detail
+		case sae && !psk:
+			severity = "high"
+			detail = "WPA3-SAE 网络应强制启用 802.11w (PMF) 以抵御 DeAuth/管理帧攻击：" + detail
+		case sae:
+			severity = "medium"
+			detail = "WPA3-SAE 网络应强制启用 802.11w (PMF) 以抵御 DeAuth/管理帧攻击：" + detail
 		}
+		add(severity, "pmf_not_required", "PMF 未强制启用", detail,
+			"启用 PMF (ieee80211w=2)。")
 	}
 
 	// Hidden SSID is obfuscation, not security.
@@ -185,7 +201,7 @@ func EvaluateNetwork(n Network) SecurityAssessment {
 }
 
 var vendorDefaultSSIDRe = regexp.MustCompile(`(?i)^(tp-?link|mercury|mercusys|tenda|d-?link|netgear|asus|huawei|xiaomi|redmi|zte|h3c|ruijie|fast_|360wifi|360wi-?fi|chinanet|chinaunicom|cmcc|cu_|ctcc|mifi|direct-|dvr|ipc|hikvision|dahua|androidap|iphone|oppo|vivo|oneplus)`)
-var vendorDefaultSSIDExamples = regexp.MustCompile(`(?i)(^|[-_ ])(setup|default|admin|guest|wifi|wlan)([-_ ]|$)`)
+var vendorDefaultSSIDExamples = regexp.MustCompile(`(?i)(^|[-_ ])(setup|default|admin)([-_ ]|$)`)
 
 // EvaluateScan derives scan-wide security findings: rogue/evil-twin
 // candidates, deprecated security, exposed WPS, missing PMF, transition mode

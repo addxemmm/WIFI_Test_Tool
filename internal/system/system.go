@@ -4,6 +4,7 @@ package system
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -11,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/addxemmm/wifi-test-tool/internal/sysop"
@@ -59,6 +61,8 @@ var toolSpecs = []toolSpec{
 	{"tcpdump", "tcpdump", "数据包捕获", "analysis", []string{"--version"}},
 	{"tshark", "tshark", "数据包解析（握手识别/明文流量分析）", "analysis", []string{"-v"}},
 	{"macchanger", "macchanger", "MAC 地址查询/修改", "core", []string{"--version"}},
+	{"iptables", "iptables", "防火墙/NAT 规则（AP 共享与门户控制面隔离）", "core", []string{"--version"}},
+	{"usb_modeswitch", "usb_modeswitch", "USB 上网卡模式切换", "core", []string{"--version"}},
 }
 
 var versionRe = regexp.MustCompile(`(?i)(\d+\.\d+(?:\.\d+)?)`)
@@ -67,10 +71,12 @@ var versionRe = regexp.MustCompile(`(?i)(\d+\.\d+(?:\.\d+)?)`)
 type Service struct {
 	runner sysop.Runner
 
-	mu       sync.Mutex
-	tools    []ToolStatus
-	toolsAt  time.Time
-	cacheTTL time.Duration
+	mu           sync.Mutex
+	tools        []ToolStatus
+	toolsAt      time.Time
+	cacheTTL     time.Duration
+	probeTimeout time.Duration
+	inFlight     chan struct{}
 }
 
 // New creates a system Service.
@@ -78,7 +84,7 @@ func New(runner sysop.Runner) *Service {
 	if runner == nil {
 		runner = sysop.ExecRunner{}
 	}
-	return &Service{runner: runner, cacheTTL: 20 * time.Second}
+	return &Service{runner: runner, cacheTTL: 20 * time.Second, probeTimeout: 10 * time.Second}
 }
 
 // HostInfo collects runtime metadata.
@@ -101,55 +107,109 @@ func (s *Service) HostInfo() HostInfo {
 	return info
 }
 
-// Tools reports availability and versions of packaged tools (cached).
+// Tools reports availability and versions of packaged tools (cached). Probes
+// run concurrently under a detached, bounded timeout context so a cancelled
+// request context cannot poison the cache with partial results.
 func (s *Service) Tools(ctx context.Context) []ToolStatus {
-	s.mu.Lock()
-	if s.tools != nil && time.Since(s.toolsAt) < s.cacheTTL {
-		cached := append([]ToolStatus(nil), s.tools...)
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	for {
+		s.mu.Lock()
+		if s.tools != nil && time.Since(s.toolsAt) < s.cacheTTL {
+			cached := append([]ToolStatus(nil), s.tools...)
+			s.mu.Unlock()
+			return cached
+		}
+		if wait := s.inFlight; wait != nil {
+			s.mu.Unlock()
+			// Wait for the leader's detached probe to finish; even a canceled
+			// request context should get the completed result.
+			<-wait
+			continue
+		}
+		ch := make(chan struct{})
+		s.inFlight = ch
+		timeout := s.probeTimeout
+		if timeout <= 0 {
+			timeout = 10 * time.Second
+		}
 		s.mu.Unlock()
-		return cached
-	}
-	s.mu.Unlock()
 
-	out := make([]ToolStatus, 0, len(toolSpecs))
-	for _, spec := range toolSpecs {
-		status := ToolStatus{
-			Name:        spec.name,
-			Binary:      spec.binary,
-			Description: spec.description,
-			Category:    spec.category,
+		out, complete := s.probeTools(ctx, timeout)
+
+		s.mu.Lock()
+		if complete {
+			s.tools = append([]ToolStatus(nil), out...)
+			s.toolsAt = time.Now()
 		}
-		if path, err := s.runner.LookPath(spec.binary); err == nil {
-			status.Path = path
-			status.Available = true
-			status.Version = s.probeVersion(ctx, spec)
+		if s.inFlight == ch {
+			s.inFlight = nil
 		}
-		out = append(out, status)
+		close(ch)
+		s.mu.Unlock()
+		return out
 	}
-	s.mu.Lock()
-	s.tools = out
-	s.toolsAt = time.Now()
-	s.mu.Unlock()
-	return out
 }
 
-func (s *Service) probeVersion(ctx context.Context, spec toolSpec) string {
+// probeTools probes all tools concurrently under a detached, bounded timeout
+// context. complete is false when any probe was cut short and must not be
+// cached.
+func (s *Service) probeTools(ctx context.Context, timeout time.Duration) ([]ToolStatus, bool) {
+	probeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), timeout)
+	defer cancel()
+
+	out := make([]ToolStatus, len(toolSpecs))
+	var wg sync.WaitGroup
+	var incomplete atomic.Bool
+	for i, spec := range toolSpecs {
+		wg.Add(1)
+		go func(i int, spec toolSpec) {
+			defer wg.Done()
+			status := ToolStatus{
+				Name:        spec.name,
+				Binary:      spec.binary,
+				Description: spec.description,
+				Category:    spec.category,
+			}
+			if path, err := s.runner.LookPath(spec.binary); err == nil {
+				status.Path = path
+				status.Available = true
+				version, complete := s.probeVersion(probeCtx, spec)
+				status.Version = version
+				if !complete {
+					incomplete.Store(true)
+				}
+			}
+			out[i] = status
+		}(i, spec)
+	}
+	wg.Wait()
+	return out, probeCtx.Err() == nil && !incomplete.Load()
+}
+
+// probeVersion returns the tool version and whether the probe completed
+// without hitting a context deadline (an incomplete probe must not be cached).
+func (s *Service) probeVersion(ctx context.Context, spec toolSpec) (string, bool) {
 	res, err := s.runner.Run(ctx, 3*time.Second, []string{"TERM=dumb"}, spec.binary, spec.versionArgs...)
 	if err != nil {
-		return ""
+		if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) || ctx.Err() != nil {
+			return "", false
+		}
+		return "", true
 	}
 	text := res.Combined
 	if strings.TrimSpace(text) == "" {
-		return ""
+		return "", true
 	}
 	if m := versionRe.FindStringSubmatch(text); m != nil {
-		return m[1]
+		return m[1], true
 	}
 	line := strings.TrimSpace(strings.Split(strings.TrimSpace(text), "\n")[0])
 	if len(line) > 60 {
 		line = line[:60]
 	}
-	return line
+	return line, true
 }
 
 func readFirstLine(path string) string {

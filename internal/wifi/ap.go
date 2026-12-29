@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"net"
 	"os"
 	"os/exec"
@@ -69,12 +70,90 @@ type APStatus struct {
 
 // APManager owns the single hotspot session of this process.
 type APManager struct {
-	cfg    config.Config
-	runner sysop.Runner
-	probe  Probe
-	mu     sync.Mutex
-	cur    *apSession
-	closed bool
+	cfg         config.Config
+	runner      sysop.Runner
+	probe       Probe
+	mu          sync.Mutex
+	cur         *apSession
+	starting    bool
+	closed      bool
+	startDone   chan struct{}
+	startCancel context.CancelFunc
+}
+
+// natRule is one structured iptables rule. An empty table means the default
+// filter table. insert puts the rule at the head of the chain (-I <chain> 1)
+// instead of appending (-A <chain>) so UFW/Docker rules cannot bypass it.
+type natRule struct {
+	bin        string // "iptables" (default) or "ip6tables"
+	table      string
+	chain      string
+	spec       []string
+	insert     bool
+	bestEffort bool
+}
+
+func (r natRule) binary() string {
+	if r.bin != "" {
+		return r.bin
+	}
+	return "iptables"
+}
+
+// iptablesArgs builds the argument vector for an iptables operation. Check
+// (-C) and delete (-D) never include the insert position index.
+func iptablesArgs(op string, r natRule) []string {
+	args := []string{"-w"}
+	if r.table != "" {
+		args = append(args, "-t", r.table)
+	}
+	switch op {
+	case "-I":
+		args = append(args, "-I", r.chain, "1")
+	case "-A":
+		if r.insert {
+			args = append(args, "-I", r.chain, "1")
+		} else {
+			args = append(args, "-A", r.chain)
+		}
+	default:
+		args = append(args, op, r.chain)
+	}
+	args = append(args, r.spec...)
+	return args
+}
+
+// needsIPv6ControlRule reports whether ListenAddr may accept IPv6 connections
+// and therefore needs an ip6tables guard too. A specific non-wildcard IPv4
+// host is strictly IPv4-only; empty, 0.0.0.0, :: and [::] are treated as
+// reachable over IPv6.
+func needsIPv6ControlRule(addr string) bool {
+	host, _, err := net.SplitHostPort(strings.TrimSpace(addr))
+	if err != nil {
+		return false
+	}
+	host = strings.Trim(host, "[]")
+	if host == "" {
+		return true
+	}
+	if ip := net.ParseIP(host); ip != nil && ip.To4() != nil {
+		return ip.Equal(net.IPv4zero)
+	}
+	return true
+}
+
+// listenPortFromAddr extracts a numeric TCP port from a host:port listen
+// address. It returns 0 when the address has no usable port.
+func listenPortFromAddr(addr string) int {
+	_, portStr, err := net.SplitHostPort(strings.TrimSpace(addr))
+	if err != nil {
+		return 0
+	}
+	port, err := strconv.Atoi(portStr)
+	if err != nil || port <= 0 || port > 65535 {
+		return 0
+	}
+	return port
 }
 
 // NewAPManager creates a hotspot manager.
@@ -89,7 +168,6 @@ type apSession struct {
 	cfg           APConfig
 	resolvedBand  string
 	channel       int
-	hwMode        string
 	subnet        string
 	bssid         string
 	origState     string
@@ -103,16 +181,20 @@ type apSession struct {
 	dnsmasq       *exec.Cmd
 	hostapdDone   chan struct{}
 	dnsmasqDone   chan struct{}
-	cancel        context.CancelFunc
 	started       time.Time
 	runner        sysop.Runner
 	warnings      []string
-	natRules      [][]string
+	listenPort    int
+	ipv6Guard     bool
+	rules         []natRule
+	releasePHY    func()
+	cleanupOnce   sync.Once
 
 	mu       sync.Mutex
 	stopping bool
 	exited   bool
 	errMsg   string
+	cleaned  bool
 	logFiles []*os.File
 }
 
@@ -134,17 +216,60 @@ func (m *APManager) StartCaptive(ctx context.Context, cfg APConfig) (APStatus, e
 }
 
 func (m *APManager) start(ctx context.Context, cfg APConfig, wildcardIP string) (APStatus, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	if m.closed {
+		m.mu.Unlock()
 		return APStatus{}, &ConflictError{Message: "hotspot manager is shutting down"}
 	}
+	if m.starting {
+		m.mu.Unlock()
+		return APStatus{}, &ConflictError{Message: "a hotspot start is already in progress"}
+	}
+	var old *apSession
 	if m.cur != nil {
 		if m.cur.alive() {
-			return APStatus{}, &ConflictError{Message: fmt.Sprintf("a hotspot is already running on %s", m.cur.cfg.Interface)}
+			iface := m.cur.cfg.Interface
+			m.mu.Unlock()
+			return APStatus{}, &ConflictError{Message: fmt.Sprintf("a hotspot is already running on %s", iface)}
 		}
-		m.cur.stop(context.Background())
+		old = m.cur
 		m.cur = nil
+	}
+	startCtx, startCancel := context.WithCancel(ctx)
+	startDone := make(chan struct{})
+	m.starting = true
+	m.startCancel = startCancel
+	m.startDone = startDone
+	m.mu.Unlock()
+	defer func() {
+		startCancel()
+		m.mu.Lock()
+		m.starting = false
+		m.startDone = nil
+		m.startCancel = nil
+		close(startDone)
+		m.mu.Unlock()
+	}()
+	if old != nil {
+		old.stop(context.Background())
+	}
+	canceled := func() error {
+		if err := startCtx.Err(); err != nil {
+			return err
+		}
+		m.mu.Lock()
+		closed := m.closed
+		m.mu.Unlock()
+		if closed {
+			return &ConflictError{Message: "hotspot manager is shutting down"}
+		}
+		return nil
+	}
+	if err := canceled(); err != nil {
+		return APStatus{}, err
 	}
 	if err := ValidateAPConfigForStart(cfg, wildcardIP != ""); err != nil {
 		return APStatus{}, err
@@ -162,13 +287,35 @@ func (m *APManager) start(ctx context.Context, cfg APConfig, wildcardIP string) 
 			return APStatus{}, &ValidationError{Field: "share_interface", Message: "uplink interface must differ from hotspot interface"}
 		}
 	}
-	info, err := m.probe.GetInterface(ctx, cfg.Interface)
+	info, err := m.probe.GetInterface(startCtx, cfg.Interface)
 	if err != nil {
 		return APStatus{}, err
 	}
 	if info.IsUplink && !cfg.Force {
 		return APStatus{}, &ConflictError{Message: fmt.Sprintf("interface %s carries the default route; switching it to AP mode may drop the management connection (set force=true to override)", cfg.Interface)}
 	}
+
+	if err := canceled(); err != nil {
+		return APStatus{}, err
+	}
+	phy, err := ResolvePHY(startCtx, m.runner, cfg.Interface)
+	if err != nil {
+		return APStatus{}, err
+	}
+	owner := "ap:" + cfg.Interface
+	if wildcardIP != "" {
+		owner = "phishing:" + cfg.Interface
+	}
+	releasePHY, err := ReservePHY(phy, owner)
+	if err != nil {
+		return APStatus{}, err
+	}
+	started := false
+	defer func() {
+		if !started {
+			releasePHY()
+		}
+	}()
 
 	runDir := filepath.Join(m.cfg.RunDir, "ap")
 	if err := os.MkdirAll(runDir, 0o755); err != nil {
@@ -187,12 +334,20 @@ func (m *APManager) start(ctx context.Context, cfg APConfig, wildcardIP string) 
 		return APStatus{}, fmt.Errorf("write dnsmasq.conf: %w", err)
 	}
 
+	if err := canceled(); err != nil {
+		return APStatus{}, err
+	}
 	ipCIDR := fmt.Sprintf("%s/%d", m.cfg.APNet.IP, m.cfg.APNet.Prefix)
-	if err := m.configureInterface(ctx, cfg.Interface, ipCIDR); err != nil {
+	if err := m.configureInterface(startCtx, cfg.Interface, ipCIDR); err != nil {
+		m.restoreInterface(context.Background(), cfg.Interface, info.State, ipCIDR)
+		return APStatus{}, err
+	}
+	if err := canceled(); err != nil {
 		m.restoreInterface(context.Background(), cfg.Interface, info.State, ipCIDR)
 		return APStatus{}, err
 	}
 
+	port := listenPortFromAddr(m.cfg.ListenAddr)
 	sess := &apSession{
 		cfg:           cfg,
 		resolvedBand:  band,
@@ -208,9 +363,10 @@ func (m *APManager) start(ctx context.Context, cfg APConfig, wildcardIP string) 
 		hostapdCliBin: m.cfg.HostapdCliBin,
 		started:       time.Now(),
 		runner:        m.runner,
+		listenPort:    port,
+		ipv6Guard:     port > 0 && needsIPv6ControlRule(m.cfg.ListenAddr),
+		releasePHY:    releasePHY,
 	}
-	sessCtx, cancel := context.WithCancel(context.Background())
-	sess.cancel = cancel
 
 	fail := func(cause error) (APStatus, error) {
 		sess.stop(context.Background())
@@ -221,21 +377,27 @@ func (m *APManager) start(ctx context.Context, cfg APConfig, wildcardIP string) 
 	if err != nil {
 		return fail(fmt.Errorf("open hostapd log: %w", err))
 	}
+	sess.mu.Lock()
 	sess.logFiles = append(sess.logFiles, hpLog)
-	hp := sysop.NewCommand(sessCtx, []string{"TERM=dumb"}, m.cfg.HostapdBin, hostapdConf)
+	sess.mu.Unlock()
+	hp := sysop.NewManagedCommand(m.cfg.HostapdBin, hostapdConf)
+	hp.Env = append(os.Environ(), "TERM=dumb")
 	hp.Stdout, hp.Stderr = hpLog, hpLog
 	if err := hp.Start(); err != nil {
 		return fail(fmt.Errorf("start hostapd: %w", err))
 	}
+	hpDone := make(chan struct{})
+	sess.mu.Lock()
 	sess.hostapd = hp
-	sess.hostapdDone = make(chan struct{})
-	go func(done chan struct{}) {
+	sess.hostapdDone = hpDone
+	sess.mu.Unlock()
+	go func() {
 		waitErr := hp.Wait()
-		close(done)
+		close(hpDone)
 		sess.markExited("hostapd", waitErr)
-	}(sess.hostapdDone)
+	}()
 
-	if err := sess.waitHostapd(ctx, 10*time.Second); err != nil {
+	if err := sess.waitHostapd(startCtx, 10*time.Second); err != nil {
 		return fail(err)
 	}
 
@@ -243,77 +405,151 @@ func (m *APManager) start(ctx context.Context, cfg APConfig, wildcardIP string) 
 	if err != nil {
 		return fail(fmt.Errorf("open dnsmasq log: %w", err))
 	}
+	sess.mu.Lock()
 	sess.logFiles = append(sess.logFiles, dsLog)
-	ds := sysop.NewCommand(sessCtx, nil, m.cfg.DnsmasqBin, "--conf-file="+dnsmasqConf, "--keep-in-foreground")
+	sess.mu.Unlock()
+	ds := sysop.NewManagedCommand(m.cfg.DnsmasqBin, "--conf-file="+dnsmasqConf, "--keep-in-foreground")
 	ds.Stdout, ds.Stderr = dsLog, dsLog
 	if err := ds.Start(); err != nil {
 		return fail(fmt.Errorf("start dnsmasq: %w", err))
 	}
+	dsDone := make(chan struct{})
+	sess.mu.Lock()
 	sess.dnsmasq = ds
-	sess.dnsmasqDone = make(chan struct{})
-	go func(done chan struct{}) {
+	sess.dnsmasqDone = dsDone
+	sess.mu.Unlock()
+	go func() {
 		waitErr := ds.Wait()
-		close(done)
+		close(dsDone)
 		sess.markExited("dnsmasq", waitErr)
-	}(sess.dnsmasqDone)
+	}()
 	select {
-	case <-sess.dnsmasqDone:
+	case <-dsDone:
 		return fail(fmt.Errorf("dnsmasq exited during startup: %s", sess.tail()))
 	case <-time.After(350 * time.Millisecond):
+	case <-startCtx.Done():
+		return fail(startCtx.Err())
 	}
 
-	if cfg.ShareInterface != "" {
-		sess.warnings = append(sess.warnings, sess.applyNAT(context.Background())...)
+	if err := canceled(); err != nil {
+		return fail(err)
+	}
+	warnings := sess.applyNAT(context.Background())
+	sess.mu.Lock()
+	sess.warnings = append(sess.warnings, warnings...)
+	sess.mu.Unlock()
+
+	m.mu.Lock()
+	if m.closed {
+		m.mu.Unlock()
+		return fail(&ConflictError{Message: "hotspot manager is shutting down"})
+	}
+	if startCtx.Err() != nil {
+		err := startCtx.Err()
+		m.mu.Unlock()
+		return fail(err)
 	}
 	m.cur = sess
+	started = true
+	m.mu.Unlock()
 	return sess.status(context.Background()), nil
 }
 
+type ifaceStep struct {
+	args       []string
+	bestEffort bool
+}
+
 func (m *APManager) configureInterface(ctx context.Context, iface, ipCIDR string) error {
-	steps := [][]string{
-		{"ip", "link", "set", "dev", iface, "down"},
-		{"iw", "dev", iface, "set", "type", "managed"},
-		{"ip", "addr", "flush", "dev", iface},
-		{"ip", "addr", "add", ipCIDR, "dev", iface},
-		{"ip", "link", "set", "dev", iface, "up"},
+	steps := []ifaceStep{
+		{args: []string{"ip", "link", "set", "dev", iface, "down"}},
+		// Switching the interface back to managed and flushing addresses are
+		// best-effort: some drivers refuse type changes while down.
+		{args: []string{"iw", "dev", iface, "set", "type", "managed"}, bestEffort: true},
+		{args: []string{"ip", "addr", "flush", "dev", iface}, bestEffort: true},
+		{args: []string{"ip", "addr", "add", ipCIDR, "dev", iface}},
+		{args: []string{"ip", "link", "set", "dev", iface, "up"}},
 	}
 	for _, step := range steps {
-		res, err := m.runner.Run(ctx, 5*time.Second, nil, step[0], step[1:]...)
+		cmdStr := sysop.FormatCommand(step.args[0], step.args[1:]...)
+		res, err := m.runner.Run(ctx, 5*time.Second, nil, step.args[0], step.args[1:]...)
 		if err != nil {
-			return fmt.Errorf("configure interface %s (%s): %w", iface, sysop.FormatCommand(step[0], step[1:]...), err)
+			if step.bestEffort {
+				continue
+			}
+			return fmt.Errorf("configure interface %s (%s): %w", iface, cmdStr, err)
 		}
-		if res.OK() {
+		if res.OK() || step.bestEffort {
 			continue
 		}
-		// Switching type and flushing addresses are best-effort.
-		if (len(step) >= 5 && step[2] == "dev" && step[3] == iface && step[4] == "managed") ||
-			(len(step) >= 4 && step[1] == "addr" && step[2] == "flush") {
-			continue
-		}
-		return fmt.Errorf("configure interface %s (%s): %s", iface, sysop.FormatCommand(step[0], step[1:]...), strings.TrimSpace(sysop.TailLines(res.Combined, 3)))
+		return fmt.Errorf("configure interface %s (%s): %s", iface, cmdStr, strings.TrimSpace(sysop.TailLines(res.Combined, 3)))
 	}
 	return nil
 }
 
-// Stop terminates the active hotspot (no-op when stopped).
+// waitForStart waits for an in-flight start() to finish, or until ctx ends.
+func (m *APManager) waitForStart(ctx context.Context) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	for {
+		m.mu.Lock()
+		done := m.startDone
+		m.mu.Unlock()
+		if done == nil {
+			return
+		}
+		select {
+		case <-done:
+		case <-ctx.Done():
+			return
+		}
+	}
+}
+
+// Stop terminates the active hotspot (no-op when stopped). It cancels and
+// waits for any in-flight start before stopping the published session.
 func (m *APManager) Stop(ctx context.Context) APStatus {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	m.mu.Lock()
-	defer m.mu.Unlock()
-	if m.cur != nil {
-		m.cur.stop(ctx)
-		m.cur = nil
+	cancelStart := m.startCancel
+	m.mu.Unlock()
+	if cancelStart != nil {
+		cancelStart()
+	}
+	m.waitForStart(ctx)
+	m.mu.Lock()
+	s := m.cur
+	m.cur = nil
+	m.mu.Unlock()
+	if s != nil {
+		s.stop(ctx)
 	}
 	return APStatus{State: "stopped", Clients: []Client{}}
 }
 
-// Shutdown stops any active hotspot and rejects future starts.
+// Shutdown stops any active hotspot and rejects future starts. Any in-flight
+// start observes the cancellation, cleans up and finishes before return.
 func (m *APManager) Shutdown(ctx context.Context) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	m.closed = true
-	if m.cur != nil {
-		m.cur.stop(ctx)
-		m.cur = nil
+	cancelStart := m.startCancel
+	m.mu.Unlock()
+	if cancelStart != nil {
+		cancelStart()
+	}
+	m.waitForStart(ctx)
+	m.mu.Lock()
+	s := m.cur
+	m.cur = nil
+	m.mu.Unlock()
+	if s != nil {
+		s.stop(ctx)
 	}
 }
 
@@ -329,14 +565,20 @@ func (m *APManager) Status(ctx context.Context) APStatus {
 	return s.status(ctx)
 }
 
-// Running reports whether a hotspot session is alive.
+// Running reports whether a hotspot session is alive. It is lock-only and
+// never forks hostapd_cli.
 func (m *APManager) Running() bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return m.cur != nil && m.cur.alive()
 }
 
+// IsRunning is a fast lock-only running check for callers such as the portal
+// manager. It never forks hostapd_cli.
+func (m *APManager) IsRunning() bool { return m.Running() }
+
 // CurrentInterface returns the interface used by the active hotspot, if any.
+// It is lock-only and never forks hostapd_cli.
 func (m *APManager) CurrentInterface() string {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -434,13 +676,16 @@ func apNetworkCIDR(ip string, prefix int) string {
 
 func (s *apSession) waitHostapd(ctx context.Context, timeout time.Duration) error {
 	sockPath := filepath.Join(s.runDir, "hostapd", s.cfg.Interface)
+	s.mu.Lock()
+	hostapdDone := s.hostapdDone
+	s.mu.Unlock()
 	deadline := time.NewTimer(timeout)
 	defer deadline.Stop()
 	ticker := time.NewTicker(100 * time.Millisecond)
 	defer ticker.Stop()
 	for {
 		select {
-		case <-s.hostapdDone:
+		case <-hostapdDone:
 			msg := s.tail()
 			if msg != "" {
 				return fmt.Errorf("hostapd exited during startup: %s", msg)
@@ -476,9 +721,26 @@ func (s *apSession) markExited(proc string, waitErr error) {
 	s.mu.Lock()
 	s.errMsg = msg
 	s.mu.Unlock()
-	if s.cancel != nil {
-		s.cancel()
-	}
+	// Tear down the sibling process and all session resources so an
+	// unexpected exit does not leak a monitor/AP interface or firewall rules.
+	s.killProcesses()
+	s.waitProcesses(500*time.Millisecond, nil)
+	s.cleanup()
+}
+
+// killProcesses kills both child process groups, reading fields under s.mu.
+func (s *apSession) killProcesses() {
+	s.mu.Lock()
+	hp, ds := s.hostapd, s.dnsmasq
+	s.mu.Unlock()
+	sysop.KillProcess(hp)
+	sysop.KillProcess(ds)
+}
+
+func (s *apSession) doneChannels() (<-chan struct{}, <-chan struct{}) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.hostapdDone, s.dnsmasqDone
 }
 
 func (s *apSession) alive() bool {
@@ -505,7 +767,7 @@ func (s *apSession) tail() string {
 	return strings.Join(parts, " | ")
 }
 
-func channelClosed(ch chan struct{}) bool {
+func channelClosed(ch <-chan struct{}) bool {
 	if ch == nil {
 		return true
 	}
@@ -524,46 +786,61 @@ func (s *apSession) stop(ctx context.Context) {
 		return
 	}
 	s.stopping = true
+	hp, ds := s.hostapd, s.dnsmasq
 	s.mu.Unlock()
 
-	if s.hostapd != nil {
-		sysop.InterruptProcess(s.hostapd)
+	if hp != nil {
+		sysop.InterruptProcess(hp)
 	}
-	if s.dnsmasq != nil {
-		sysop.InterruptProcess(s.dnsmasq)
+	if ds != nil {
+		sysop.InterruptProcess(ds)
 	}
-	deadline := time.Now().Add(2200 * time.Millisecond)
+	// Give the processes a chance to flush and exit gracefully.
+	s.waitProcesses(2200*time.Millisecond, ctx)
+	s.killProcesses()
+	s.waitProcesses(1500*time.Millisecond, ctx)
+	s.cleanup()
+}
+
+// waitProcesses waits until both child processes have been reaped or the
+// bounded timeout (or ctx) expires.
+func (s *apSession) waitProcesses(timeout time.Duration, ctx context.Context) {
+	deadline := time.Now().Add(timeout)
 	for time.Now().Before(deadline) {
-		if channelClosed(s.hostapdDone) && channelClosed(s.dnsmasqDone) {
-			break
+		hpDone, dsDone := s.doneChannels()
+		if channelClosed(hpDone) && channelClosed(dsDone) {
+			return
 		}
-		time.Sleep(50 * time.Millisecond)
+		if ctx != nil && ctx.Err() != nil {
+			return
+		}
+		time.Sleep(25 * time.Millisecond)
 	}
-	if s.cancel != nil {
-		s.cancel()
-	}
-	sysop.KillProcess(s.hostapd)
-	sysop.KillProcess(s.dnsmasq)
+}
 
-	s.cleanupNAT(context.Background())
-	s.cleanupInterface(context.Background())
-	s.mu.Lock()
-	for _, f := range s.logFiles {
-		_ = f.Close()
-	}
-	s.logFiles = nil
-	s.mu.Unlock()
+// cleanup removes all firewall rules, restores the interface, closes log
+// files and releases the PHY lease exactly once.
+func (s *apSession) cleanup() {
+	s.cleanupOnce.Do(func() {
+		s.cleanupNAT(context.Background())
+		s.cleanupInterface(context.Background())
+		s.mu.Lock()
+		for _, f := range s.logFiles {
+			_ = f.Close()
+		}
+		s.logFiles = nil
+		s.mu.Unlock()
+		if s.releasePHY != nil {
+			s.releasePHY()
+		}
+	})
 }
 
 func (m *APManager) restoreInterface(ctx context.Context, iface, origState, ipCIDR string) {
 	m.runner.Run(ctx, 4*time.Second, nil, "ip", "addr", "del", ipCIDR, "dev", iface)
-	if origState == "down" {
-		m.runner.Run(ctx, 4*time.Second, nil, "ip", "link", "set", "dev", iface, "down")
-		return
-	}
-	if t, err := InterfaceType(ctx, m.runner, iface); err == nil && t != "" && t != "managed" {
-		m.runner.Run(ctx, 4*time.Second, nil, "ip", "link", "set", "dev", iface, "down")
-		m.runner.Run(ctx, 4*time.Second, nil, "iw", "dev", iface, "set", "type", "managed")
+	m.runner.Run(ctx, 4*time.Second, nil, "ip", "link", "set", "dev", iface, "down")
+	m.runner.Run(ctx, 4*time.Second, nil, "iw", "dev", iface, "set", "type", "managed")
+	if origState != "down" {
 		m.runner.Run(ctx, 4*time.Second, nil, "ip", "link", "set", "dev", iface, "up")
 	}
 }
@@ -573,53 +850,88 @@ func (s *apSession) cleanupInterface(ctx context.Context) {
 	if runner == nil {
 		runner = sysop.ExecRunner{}
 	}
-	runner.Run(ctx, 4*time.Second, nil, "ip", "addr", "flush", "dev", s.cfg.Interface)
-	if s.origState == "down" {
-		runner.Run(ctx, 4*time.Second, nil, "ip", "link", "set", "dev", s.cfg.Interface, "down")
-		return
-	}
-	if t, err := InterfaceType(ctx, runner, s.cfg.Interface); err == nil && t != "" && t != "managed" {
-		runner.Run(ctx, 4*time.Second, nil, "ip", "link", "set", "dev", s.cfg.Interface, "down")
-		runner.Run(ctx, 4*time.Second, nil, "iw", "dev", s.cfg.Interface, "set", "type", "managed")
-		runner.Run(ctx, 4*time.Second, nil, "ip", "link", "set", "dev", s.cfg.Interface, "up")
+	iface := s.cfg.Interface
+	runner.Run(ctx, 4*time.Second, nil, "ip", "addr", "flush", "dev", iface)
+	// Always reset the interface type while the link is down, even when the
+	// adapter started down (idle USB adapters are down by default).
+	runner.Run(ctx, 4*time.Second, nil, "ip", "link", "set", "dev", iface, "down")
+	runner.Run(ctx, 4*time.Second, nil, "iw", "dev", iface, "set", "type", "managed")
+	if s.origState != "down" {
+		runner.Run(ctx, 4*time.Second, nil, "ip", "link", "set", "dev", iface, "up")
 	}
 }
 
+// applyRule installs one iptables rule if it is not already present, tracking
+// any rule this session actually added so cleanup removes exactly those.
+func (s *apSession) applyRule(ctx context.Context, runner sysop.Runner, r natRule, label string, warnings []string) []string {
+	bin := r.binary()
+	if res, err := runner.Run(ctx, 4*time.Second, nil, bin, iptablesArgs("-C", r)...); err == nil && res.OK() {
+		return warnings
+	}
+	op := "-A"
+	if r.insert {
+		op = "-I"
+	}
+	res, err := runner.Run(ctx, 4*time.Second, nil, bin, iptablesArgs(op, r)...)
+	if err != nil || !res.OK() {
+		if r.bestEffort {
+			return warnings
+		}
+		msg := ""
+		if err != nil {
+			msg = err.Error()
+		} else {
+			msg = strings.TrimSpace(sysop.TailLines(res.Combined, 2))
+		}
+		return append(warnings, label+": "+msg)
+	}
+	s.mu.Lock()
+	if s.cleaned {
+		s.mu.Unlock()
+		_, _ = runner.Run(ctx, 3*time.Second, nil, bin, iptablesArgs("-D", r)...)
+		return warnings
+	}
+	s.rules = append(s.rules, r)
+	s.mu.Unlock()
+	return warnings
+}
+
 func (s *apSession) applyNAT(ctx context.Context) []string {
-	share := s.cfg.ShareInterface
-	if share == "" {
-		return nil
-	}
-	var warnings []string
-	if err := os.WriteFile("/proc/sys/net/ipv4/ip_forward", []byte("1\n"), 0o644); err != nil {
-		warnings = append(warnings, "IPv4 forwarding could not be enabled: "+err.Error())
-	}
-	rules := [][]string{
-		{"-t", "nat", "-A", "POSTROUTING", "-s", s.subnet, "-o", share, "-j", "MASQUERADE"},
-		{"-A", "FORWARD", "-i", s.cfg.Interface, "-o", share, "-j", "ACCEPT"},
-		{"-A", "FORWARD", "-i", share, "-o", s.cfg.Interface, "-m", "state", "--state", "RELATED,ESTABLISHED", "-j", "ACCEPT"},
-	}
 	runner := s.runner
 	if runner == nil {
 		runner = sysop.ExecRunner{}
 	}
+	var warnings []string
+	// Block clients on the test AP from reaching the unauthenticated control
+	// console HTTP port.
+	if s.listenPort > 0 {
+		control := natRule{
+			chain:  "INPUT",
+			insert: true,
+			spec:   []string{"-i", s.cfg.Interface, "-p", "tcp", "--dport", strconv.Itoa(s.listenPort), "-j", "DROP"},
+		}
+		warnings = s.applyRule(ctx, runner, control, "control-plane rule failed", warnings)
+		if s.ipv6Guard {
+			v6 := control
+			v6.bin = "ip6tables"
+			v6.bestEffort = true
+			warnings = s.applyRule(ctx, runner, v6, "IPv6 control-plane rule failed", warnings)
+		}
+	}
+	share := s.cfg.ShareInterface
+	if share == "" {
+		return warnings
+	}
+	if err := os.WriteFile("/proc/sys/net/ipv4/ip_forward", []byte("1\n"), 0o644); err != nil {
+		warnings = append(warnings, "IPv4 forwarding could not be enabled: "+err.Error())
+	}
+	rules := []natRule{
+		{table: "nat", chain: "POSTROUTING", spec: []string{"-s", s.subnet, "-o", share, "-j", "MASQUERADE"}},
+		{chain: "FORWARD", insert: true, spec: []string{"-i", s.cfg.Interface, "-o", share, "-j", "ACCEPT"}},
+		{chain: "FORWARD", insert: true, spec: []string{"-i", share, "-o", s.cfg.Interface, "-m", "state", "--state", "RELATED,ESTABLISHED", "-j", "ACCEPT"}},
+	}
 	for _, rule := range rules {
-		check := append([]string{"-w", "-C"}, rule...)
-		if res, err := runner.Run(ctx, 4*time.Second, nil, "iptables", check...); err == nil && res.OK() {
-			continue
-		}
-		add := append([]string{"-w"}, rule...)
-		if res, err := runner.Run(ctx, 4*time.Second, nil, "iptables", add...); err != nil || !res.OK() {
-			msg := ""
-			if err != nil {
-				msg = err.Error()
-			} else {
-				msg = strings.TrimSpace(sysop.TailLines(res.Combined, 2))
-			}
-			warnings = append(warnings, "NAT rule failed: "+msg)
-			continue
-		}
-		s.natRules = append(s.natRules, rule)
+		warnings = s.applyRule(ctx, runner, rule, "NAT rule failed", warnings)
 	}
 	return warnings
 }
@@ -629,17 +941,29 @@ func (s *apSession) cleanupNAT(ctx context.Context) {
 	if runner == nil {
 		runner = sysop.ExecRunner{}
 	}
-	for _, rule := range s.natRules {
-		del := append([]string{"-w", "-D"}, rule...)
-		runner.Run(ctx, 3*time.Second, nil, "iptables", del...)
+	s.mu.Lock()
+	rules := append([]natRule(nil), s.rules...)
+	s.rules = nil
+	s.cleaned = true
+	s.mu.Unlock()
+	for _, rule := range rules {
+		args := iptablesArgs("-D", rule)
+		res, err := runner.Run(ctx, 3*time.Second, nil, rule.binary(), args...)
+		if err != nil {
+			log.Printf("wifi: remove iptables rule %s failed: %v", strings.Join(args, " "), err)
+			continue
+		}
+		if !res.OK() {
+			log.Printf("wifi: remove iptables rule %s failed: %s", strings.Join(args, " "), strings.TrimSpace(sysop.TailLines(res.Combined, 2)))
+		}
 	}
-	s.natRules = nil
 }
 
 func (s *apSession) status(ctx context.Context) APStatus {
 	s.mu.Lock()
 	alive := !s.exited && !s.stopping && s.hostapd != nil
 	errMsg := s.errMsg
+	warnings := append([]string(nil), s.warnings...)
 	s.mu.Unlock()
 	started := s.started
 	st := APStatus{
@@ -655,7 +979,7 @@ func (s *apSession) status(ctx context.Context) APStatus {
 		},
 		BSSID:    s.bssid,
 		Since:    &started,
-		Warnings: append([]string(nil), s.warnings...),
+		Warnings: warnings,
 		Clients:  []Client{},
 	}
 	if !alive {

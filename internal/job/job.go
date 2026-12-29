@@ -80,12 +80,16 @@ type Job struct {
 	done   chan struct{}
 }
 
+// ErrManagerClosed is returned by StartE once Shutdown has begun.
+var ErrManagerClosed = errors.New("job manager is shut down")
+
 // Manager owns all live and recently finished jobs.
 type Manager struct {
-	mu    sync.Mutex
-	jobs  map[string]*Job
-	order []string
-	max   int
+	mu     sync.Mutex
+	jobs   map[string]*Job
+	order  []string
+	max    int
+	closed bool
 }
 
 // NewManager creates a Manager retaining at most max finished jobs.
@@ -96,8 +100,15 @@ func NewManager(max int) *Manager {
 	return &Manager{jobs: map[string]*Job{}, max: max}
 }
 
-// Start launches run in a goroutine and returns the tracked job.
+// Start launches run in a goroutine and returns the tracked job. It returns
+// nil once Shutdown has begun; prefer StartE to observe the error.
 func (m *Manager) Start(parent context.Context, kind, title, command string, spec Spec, run RunFunc) *Job {
+	j, _ := m.StartE(parent, kind, title, command, spec, run)
+	return j
+}
+
+// StartE is Start with an explicit error when the manager is shut down.
+func (m *Manager) StartE(parent context.Context, kind, title, command string, spec Spec, run RunFunc) (*Job, error) {
 	if parent == nil {
 		parent = context.Background()
 	}
@@ -109,7 +120,6 @@ func (m *Manager) Start(parent context.Context, kind, title, command string, spe
 		ctx, cancel = context.WithCancel(parent)
 	}
 	j := &Job{
-		id:        newID(),
 		kind:      kind,
 		title:     title,
 		command:   command,
@@ -119,6 +129,16 @@ func (m *Manager) Start(parent context.Context, kind, title, command string, spe
 		done:      make(chan struct{}),
 	}
 	m.mu.Lock()
+	if m.closed {
+		m.mu.Unlock()
+		cancel()
+		return nil, ErrManagerClosed
+	}
+	id := newID()
+	for m.jobs[id] != nil {
+		id = newID()
+	}
+	j.id = id
 	m.jobs[j.id] = j
 	m.order = append(m.order, j.id)
 	m.pruneLocked()
@@ -155,7 +175,7 @@ func (m *Manager) Start(parent context.Context, kind, title, command string, spe
 		}
 		j.mu.Unlock()
 	}()
-	return j
+	return j, nil
 }
 
 func (m *Manager) pruneLocked() {
@@ -204,18 +224,51 @@ func (m *Manager) List(kind string) []Snapshot {
 	return out
 }
 
-// Stop requests cancellation of a running job. It reports whether the job exists.
+// Stop requests cancellation of a running job. It reports whether the job
+// existed and was still running when Stop was called.
 func (m *Manager) Stop(id string) bool {
 	j, ok := m.Get(id)
 	if !ok {
 		return false
 	}
 	j.mu.Lock()
-	if j.status == StatusRunning && j.cancel != nil {
+	defer j.mu.Unlock()
+	if j.status != StatusRunning {
+		return false
+	}
+	if j.cancel != nil {
 		j.cancel()
 	}
-	j.mu.Unlock()
 	return true
+}
+
+// Shutdown cancels all running jobs, waits for each job's goroutine to finish
+// (or until ctx expires) and refuses any new jobs from this point on.
+func (m *Manager) Shutdown(ctx context.Context) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	m.mu.Lock()
+	m.closed = true
+	jobs := make([]*Job, 0, len(m.jobs))
+	for _, j := range m.jobs {
+		jobs = append(jobs, j)
+	}
+	m.mu.Unlock()
+	for _, j := range jobs {
+		j.mu.Lock()
+		if j.status == StatusRunning && j.cancel != nil {
+			j.cancel()
+		}
+		j.mu.Unlock()
+	}
+	for _, j := range jobs {
+		select {
+		case <-j.done:
+		case <-ctx.Done():
+			return
+		}
+	}
 }
 
 // WaitContext blocks until the job finishes or ctx ends.
@@ -311,14 +364,6 @@ func (j *Job) UpdateResult(kv map[string]any) {
 	j.mu.Unlock()
 }
 
-// FinishError marks the job as failed before it returns; run functions use it
-// to attach a clear message while preserving the error semantics.
-func (j *Job) SetError(msg string) {
-	j.mu.Lock()
-	j.errMsg = msg
-	j.mu.Unlock()
-}
-
 // Snapshot returns an immutable copy of the job state.
 func (j *Job) Snapshot() Snapshot {
 	j.mu.Lock()
@@ -386,9 +431,9 @@ func (j *Job) finished() bool {
 }
 
 func newID() string {
-	var b [4]byte
+	var b [6]byte
 	if _, err := rand.Read(b[:]); err != nil {
-		return fmt.Sprintf("%08x", time.Now().UnixNano()&0xffffffff)
+		return fmt.Sprintf("%012x", uint64(time.Now().UnixNano())&0xffffffffffff)
 	}
 	return hex.EncodeToString(b[:])
 }

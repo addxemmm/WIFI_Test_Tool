@@ -2,8 +2,10 @@ package job
 
 import (
 	"context"
+	"encoding/hex"
 	"errors"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -180,4 +182,170 @@ func TestJobLogFromClampsOffset(t *testing.T) {
 	if got, next := j.LogFrom(100); got != "" || next != 5 {
 		t.Fatalf("large offset: got %q next %d", got, next)
 	}
+}
+
+func TestJobStopReturnsTrueOnlyWhileRunning(t *testing.T) {
+	m := NewManager(10)
+	started := make(chan struct{})
+	release := make(chan struct{})
+	j := m.Start(context.Background(), "test", "stop semantics", "", Spec{}, func(ctx context.Context, j *Job) (map[string]any, error) {
+		close(started)
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-release:
+			return nil, nil
+		}
+	})
+	<-started
+	if !m.Stop(j.ID()) {
+		t.Fatal("Stop returned false for running job")
+	}
+	snap := waitJob(t, j)
+	if snap.Status != StatusCanceled {
+		t.Fatalf("status = %s, want canceled", snap.Status)
+	}
+	if m.Stop(j.ID()) {
+		t.Fatal("Stop returned true for finished job")
+	}
+	if m.Stop("does-not-exist") {
+		t.Fatal("Stop returned true for missing job")
+	}
+}
+
+func TestJobShutdownCancelsAndWaits(t *testing.T) {
+	m := NewManager(10)
+	var startedWg sync.WaitGroup
+	startedWg.Add(2)
+	seenCanceled := make(chan struct{}, 2)
+	jobs := make([]*Job, 2)
+	for i := range jobs {
+		jobs[i] = m.Start(context.Background(), "test", "shutdown", "", Spec{}, func(ctx context.Context, j *Job) (map[string]any, error) {
+			startedWg.Done()
+			<-ctx.Done()
+			seenCanceled <- struct{}{}
+			return nil, ctx.Err()
+		})
+	}
+	startedWg.Wait()
+	kick := make(chan struct{})
+	go func() {
+		m.Shutdown(context.Background())
+		close(kick)
+	}()
+	select {
+	case <-kick:
+	case <-time.After(3 * time.Second):
+		t.Fatal("Shutdown did not return after jobs finished")
+	}
+	if len(seenCanceled) != 2 {
+		t.Fatalf("canceled jobs = %d, want 2", len(seenCanceled))
+	}
+	for _, j := range jobs {
+		if snap := j.Snapshot(); snap.Status != StatusCanceled {
+			t.Fatalf("job %s status = %s, want canceled", j.ID(), snap.Status)
+		}
+	}
+}
+
+func TestJobShutdownRespectsContextDeadline(t *testing.T) {
+	m := NewManager(10)
+	started := make(chan struct{})
+	release := make(chan struct{})
+	defer close(release)
+	m.Start(context.Background(), "test", "stubborn", "", Spec{}, func(ctx context.Context, j *Job) (map[string]any, error) {
+		close(started)
+		<-release // ignores ctx on purpose
+		return nil, nil
+	})
+	<-started
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	m.Shutdown(ctx)
+	if elapsed := time.Since(start); elapsed > 2*time.Second {
+		t.Fatalf("Shutdown ignored context deadline (%v)", elapsed)
+	}
+}
+
+func TestJobIDLengthAndUniqueness(t *testing.T) {
+	seen := make(map[string]bool)
+	for range 1000 {
+		id := newID()
+		if len(id) != 12 {
+			t.Fatalf("id %q length = %d, want 12", id, len(id))
+		}
+		if _, err := hex.DecodeString(id); err != nil {
+			t.Fatalf("id %q is not hex: %v", id, err)
+		}
+		if seen[id] {
+			t.Fatalf("duplicate id %q", id)
+		}
+		seen[id] = true
+	}
+
+	m := NewManager(200)
+	ids := make(map[string]bool)
+	var wg sync.WaitGroup
+	var mu sync.Mutex
+	for range 200 {
+		wg.Add(1)
+		j := m.Start(context.Background(), "id", "id test", "", Spec{}, func(ctx context.Context, j *Job) (map[string]any, error) {
+			defer wg.Done()
+			return nil, nil
+		})
+		mu.Lock()
+		if ids[j.ID()] {
+			t.Fatalf("Manager.Start reused id %q", j.ID())
+		}
+		ids[j.ID()] = true
+		mu.Unlock()
+	}
+	wg.Wait()
+	if len(ids) != 200 {
+		t.Fatalf("unique ids = %d, want 200", len(ids))
+	}
+}
+
+func TestJobManagerStartAfterShutdown(t *testing.T) {
+	m := NewManager(10)
+	started := make(chan struct{})
+	release := make(chan struct{})
+	j := m.Start(context.Background(), "test", "before shutdown", "", Spec{}, func(ctx context.Context, j *Job) (map[string]any, error) {
+		close(started)
+		<-release
+		return nil, ctx.Err()
+	})
+	<-started
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	// Cancel via Shutdown; the job ignores ctx until release.
+	go m.Shutdown(shutdownCtx)
+	// Give Shutdown a moment to set the closed flag, then try to start a job.
+	deadline := time.Now().Add(time.Second)
+	for {
+		_, err := m.StartE(context.Background(), "test", "after shutdown", "", Spec{}, func(ctx context.Context, j *Job) (map[string]any, error) {
+			return nil, nil
+		})
+		if err != nil {
+			if !errors.Is(err, ErrManagerClosed) {
+				t.Fatalf("StartE error = %v, want ErrManagerClosed", err)
+			}
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("StartE accepted a job after Shutdown began")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if jAfter := m.Start(context.Background(), "test", "after shutdown", "", Spec{}, nil); jAfter != nil {
+		t.Fatalf("Start after Shutdown = %v, want nil", jAfter)
+	}
+	close(release)
+	snap := waitJob(t, j)
+	if snap.Status != StatusCanceled {
+		t.Fatalf("pre-shutdown job status = %s, want canceled", snap.Status)
+	}
+	// Shutdown is idempotent and waits for completion.
+	m.Shutdown(context.Background())
 }

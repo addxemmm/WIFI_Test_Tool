@@ -3,8 +3,10 @@
 package sysop
 
 import (
+	"os"
 	"os/exec"
 	"syscall"
+	"time"
 )
 
 func configureProcess(cmd *exec.Cmd) {
@@ -14,6 +16,19 @@ func configureProcess(cmd *exec.Cmd) {
 	// Own process group so wrapper processes (shell-free tools that fork
 	// helpers) can be terminated together.
 	cmd.SysProcAttr.Setpgid = true
+	cmd.Cancel = func() error {
+		if cmd.Process == nil {
+			return os.ErrProcessDone
+		}
+		if err := syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL); err != nil {
+			if err == syscall.ESRCH {
+				return os.ErrProcessDone
+			}
+			return err
+		}
+		return nil
+	}
+	cmd.WaitDelay = 3 * time.Second
 }
 
 // InterruptProcess asks the whole process group to stop gracefully (SIGINT).
