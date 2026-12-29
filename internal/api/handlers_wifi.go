@@ -20,7 +20,7 @@ func (s *Server) handleAPStart(w http.ResponseWriter, r *http.Request) {
 		handleError(w, err)
 		return
 	}
-	if s.portal.Status(r.Context()).Running {
+	if s.portalActive() {
 		handleError(w, &wifi.ConflictError{Message: "captive portal hotspot is running; stop phishing mode first"})
 		return
 	}
@@ -36,6 +36,10 @@ func (s *Server) handleAPStart(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleAPStop(w http.ResponseWriter, r *http.Request) {
+	if s.portalActive() {
+		handleError(w, &wifi.ConflictError{Message: "captive portal hotspot is running; stop phishing mode first"})
+		return
+	}
 	st := s.ap.Stop(r.Context())
 	writeJSON(w, http.StatusOK, st)
 }
@@ -53,6 +57,10 @@ func (s *Server) handlePhishingStatus(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handlePhishingStart(w http.ResponseWriter, r *http.Request) {
+	if s.apRunning() && !s.portalActive() {
+		handleError(w, &wifi.ConflictError{Message: "normal hotspot is running; stop the access point before starting phishing mode"})
+		return
+	}
 	var req wifi.PhishingRequest
 	if err := decodeJSON(w, r, &req); err != nil {
 		handleError(w, err)

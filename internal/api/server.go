@@ -3,9 +3,11 @@ package api
 
 import (
 	"context"
+	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"net/http"
 	"net/url"
@@ -37,6 +39,25 @@ type Server struct {
 	sys        *system.Service
 	runner     sysop.Runner
 	probe      wifi.Probe
+
+	// Optional state hooks used by tests to simulate hotspot activity without
+	// spawning hostapd; nil means query the real managers.
+	portalActiveFn func() bool
+	apRunningFn    func() bool
+}
+
+func (s *Server) portalActive() bool {
+	if s.portalActiveFn != nil {
+		return s.portalActiveFn()
+	}
+	return s.portal != nil && s.portal.IsActive()
+}
+
+func (s *Server) apRunning() bool {
+	if s.apRunningFn != nil {
+		return s.apRunningFn()
+	}
+	return s.ap != nil && s.ap.IsRunning()
 }
 
 // New constructs the API server.
@@ -152,8 +173,11 @@ func (s *Server) middleware(next http.Handler) http.Handler {
 			log.Printf("%s %s -> %d (%s)", r.Method, r.URL.Path, rec.status, time.Since(start).Round(time.Millisecond))
 		}()
 		if r.URL.Path != "/" && r.URL.Path != "" {
-			// Normalize duplicate slashes to keep routing predictable.
-			cleaned := strings.ReplaceAll(r.URL.Path, "//", "/")
+			// Collapse repeated slashes to keep routing predictable.
+			cleaned := r.URL.Path
+			for strings.Contains(cleaned, "//") {
+				cleaned = strings.ReplaceAll(cleaned, "//", "/")
+			}
 			r.URL.Path = cleaned
 		}
 		rec.Header().Set("X-Content-Type-Options", "nosniff")
@@ -164,9 +188,33 @@ func (s *Server) middleware(next http.Handler) http.Handler {
 				writeError(rec, http.StatusForbidden, "cross-origin request blocked")
 				return
 			}
+			if s.cfg.APIToken != "" && strings.HasPrefix(r.URL.Path, apiPrefix+"/") &&
+				r.URL.Path != apiPrefix+"/health" && !s.authorized(r) {
+				writeError(rec, http.StatusUnauthorized, "unauthorized: missing or invalid API token")
+				return
+			}
 		}
 		next.ServeHTTP(rec, r)
 	})
+}
+
+// authorized reports whether the request carries the configured API token via
+// Authorization: Bearer or X-API-Key. Always true when no token is configured.
+func (s *Server) authorized(r *http.Request) bool {
+	if s.cfg.APIToken == "" {
+		return true
+	}
+	token := ""
+	if auth := strings.TrimSpace(r.Header.Get("Authorization")); len(auth) > 7 && strings.EqualFold(auth[:7], "Bearer ") {
+		token = strings.TrimSpace(auth[7:])
+	}
+	if token == "" {
+		token = strings.TrimSpace(r.Header.Get("X-API-Key"))
+	}
+	if token == "" {
+		return false
+	}
+	return subtle.ConstantTimeCompare([]byte(token), []byte(s.cfg.APIToken)) == 1
 }
 
 func sameOrigin(r *http.Request) bool {
@@ -190,6 +238,14 @@ func sameOrigin(r *http.Request) bool {
 	scheme := "http"
 	if r.TLS != nil {
 		scheme = "https"
+	}
+	if xf := r.Header.Get("X-Forwarded-Proto"); xf != "" {
+		if i := strings.Index(xf, ","); i >= 0 {
+			xf = xf[:i]
+		}
+		if xf = strings.ToLower(strings.TrimSpace(xf)); xf == "http" || xf == "https" {
+			scheme = xf
+		}
 	}
 	return strings.EqualFold(u.Scheme, scheme)
 }
@@ -237,6 +293,14 @@ func handleError(w http.ResponseWriter, err error) {
 	if status == http.StatusInternalServerError {
 		log.Printf("api internal error: %v", err)
 	}
+	if v != nil && v.Field != "" {
+		writeJSON(w, status, map[string]any{
+			"code":    status*100 + 1,
+			"message": err.Error(),
+			"field":   v.Field,
+		})
+		return
+	}
 	writeError(w, status, err.Error())
 }
 
@@ -251,7 +315,7 @@ func decodeJSON(w http.ResponseWriter, r *http.Request, dst any) error {
 		return &wifi.ValidationError{Message: "invalid JSON body: " + err.Error()}
 	}
 	var extra any
-	if err := dec.Decode(&extra); err == nil {
+	if err := dec.Decode(&extra); !errors.Is(err, io.EOF) {
 		return &wifi.ValidationError{Message: "unexpected trailing JSON data"}
 	}
 	return nil

@@ -93,7 +93,7 @@ func (s *Service) SaveCaptureUpload(origName string, r io.Reader) (string, error
 	if len(base) > 60 {
 		base = base[:60]
 	}
-	name := fmt.Sprintf("up-%s-%s%s", time.Now().Format("20060102-150405"), base, ext)
+	name := fmt.Sprintf("up-%s-%s-%s%s", time.Now().Format("20060102-150405"), randHex(4), base, ext)
 	if !fileNameRe.MatchString(name) || strings.Contains(name, "..") {
 		return "", &wifi.ValidationError{Field: "file", Message: "invalid capture file name"}
 	}
@@ -228,6 +228,10 @@ func (s *Service) AnalyzeCapture(ctx context.Context, name string) (PcapAnalysis
 
 	res.Findings = buildPcapFindings(&res)
 	res.Risk = riskFromFindings(res.Findings)
+	if res.Risk != "fail" && (res.FrameCount == 0 || len(res.Warnings) > 0) {
+		// Corrupt, unreadable or empty captures must never report "pass".
+		res.Risk = "warn"
+	}
 	if res.Findings == nil {
 		res.Findings = []PcapFinding{}
 	}
@@ -237,7 +241,7 @@ func (s *Service) AnalyzeCapture(ctx context.Context, name string) (PcapAnalysis
 func (s *Service) analyzeTLS(ctx context.Context, runner sysop.Runner, path string, warnings *[]string) TLSStats {
 	stats := TLSStats{Versions: []TLSVersionStat{}, CipherSuites: []TLSCipherStat{}}
 	res, err := runner.Run(ctx, 60*time.Second, nil, "tshark", "-r", path,
-		"-Y", "tls.handshake.type == 1 || tls.handshake.type == 2", "-T", "fields", "-E", "separator=\t",
+		"-Y", "tls.handshake.type == 2", "-T", "fields", "-E", "separator=\t",
 		"-e", "tls.handshake.type", "-e", "tls.handshake.version", "-e", "tls.handshake.extensions.supported_version", "-e", "tls.handshake.ciphersuite")
 	if err != nil || !res.OK() {
 		*warnings = append(*warnings, "tshark TLS analysis failed: "+tsharkErr(err, res))
@@ -256,7 +260,20 @@ func (s *Service) analyzeTLS(ctx context.Context, runner sysop.Runner, path stri
 		for len(cols) < 4 {
 			cols = append(cols, "")
 		}
-		if strings.TrimSpace(cols[0]) == "" {
+		// Only ServerHello (handshake type 2) selects the negotiated
+		// version and cipher suite. Real captures coalesce several handshake
+		// messages in one frame (e.g. "2,11,12,14"), so check membership of
+		// type 2 while excluding any ClientHello (type 1) in the same row.
+		hasServerHello, hasClientHello := false, false
+		for _, t := range splitNonEmpty(cols[0]) {
+			switch t {
+			case "2":
+				hasServerHello = true
+			case "1":
+				hasClientHello = true
+			}
+		}
+		if !hasServerHello || hasClientHello {
 			continue
 		}
 		stats.Handshakes++
@@ -397,6 +414,9 @@ func tlsVersionName(raw string) (string, bool) {
 	if err != nil {
 		return raw, false
 	}
+	if isGrease(n) {
+		return "", false
+	}
 	switch n {
 	case 0x0300:
 		return "SSLv3", true
@@ -413,6 +433,12 @@ func tlsVersionName(raw string) (string, bool) {
 	}
 }
 
+// isGrease reports whether v is an RFC 8701 GREASE value
+// (0x0a0a, 0x1a1a, ..., 0xfafa).
+func isGrease(v uint64) bool {
+	return (v&0x0f0f) == 0x0a0a && (v>>8) == (v&0xff)
+}
+
 func tlsCipherName(raw string) (string, bool) {
 	v := strings.ToLower(strings.TrimSpace(raw))
 	v = strings.TrimPrefix(v, "0x")
@@ -422,6 +448,9 @@ func tlsCipherName(raw string) (string, bool) {
 	n, err := strconv.ParseUint(v, 16, 16)
 	if err != nil {
 		return raw, false
+	}
+	if isGrease(n) {
+		return "", false
 	}
 	switch n {
 	case 0x0000:
@@ -438,16 +467,60 @@ func tlsCipherName(raw string) (string, bool) {
 		return "TLS_RSA_WITH_RC4_128_SHA", true
 	case 0x0006:
 		return "TLS_RSA_EXPORT_WITH_RC2_CBC_40_MD5", true
-	case 0x000a:
+	case 0x0007:
+		return "TLS_RSA_WITH_IDEA_CBC_SHA", true
+	case 0x0008:
+		return "TLS_RSA_EXPORT_WITH_DES40_CBC_SHA", true
+	case 0x0009:
 		return "TLS_RSA_WITH_DES_CBC_SHA", true
+	case 0x000a:
+		return "TLS_RSA_WITH_3DES_EDE_CBC_SHA", true
+	case 0x000b:
+		return "TLS_DH_DSS_EXPORT_WITH_DES40_CBC_SHA", true
+	case 0x000c:
+		return "TLS_DH_DSS_WITH_DES_CBC_SHA", true
 	case 0x000d:
 		return "TLS_DH_DSS_WITH_3DES_EDE_CBC_SHA", true
+	case 0x000e:
+		return "TLS_DH_RSA_EXPORT_WITH_DES40_CBC_SHA", true
+	case 0x000f:
+		return "TLS_DH_RSA_WITH_DES_CBC_SHA", true
+	case 0x0010:
+		return "TLS_DH_RSA_WITH_3DES_EDE_CBC_SHA", true
+	case 0x0011:
+		return "TLS_DHE_DSS_EXPORT_WITH_DES40_CBC_SHA", true
+	case 0x0012:
+		return "TLS_DHE_DSS_WITH_DES_CBC_SHA", true
+	case 0x0013:
+		return "TLS_DHE_DSS_WITH_3DES_EDE_CBC_SHA", true
+	case 0x0014:
+		return "TLS_DHE_RSA_EXPORT_WITH_DES40_CBC_SHA", true
+	case 0x0015:
+		return "TLS_DHE_RSA_WITH_DES_CBC_SHA", true
 	case 0x0016:
 		return "TLS_DHE_RSA_WITH_3DES_EDE_CBC_SHA", true
+	case 0x0017:
+		return "TLS_DH_anon_EXPORT_WITH_RC4_40_MD5", true
+	case 0x0018:
+		return "TLS_DH_anon_WITH_RC4_128_MD5", true
+	case 0x0019:
+		return "TLS_DH_anon_EXPORT_WITH_DES40_CBC_SHA", true
+	case 0x001a:
+		return "TLS_DH_anon_WITH_DES_CBC_SHA", true
+	case 0x001b:
+		return "TLS_DH_anon_WITH_3DES_EDE_CBC_SHA", true
 	case 0x002f:
 		return "TLS_RSA_WITH_AES_128_CBC_SHA", false
+	case 0x0033:
+		return "TLS_DHE_RSA_WITH_AES_128_CBC_SHA", false
+	case 0x0034:
+		return "TLS_DH_anon_WITH_AES_128_CBC_SHA", true
 	case 0x0035:
 		return "TLS_RSA_WITH_AES_256_CBC_SHA", false
+	case 0x0039:
+		return "TLS_DHE_RSA_WITH_AES_256_CBC_SHA", false
+	case 0x003a:
+		return "TLS_DH_anon_WITH_AES_256_CBC_SHA", true
 	case 0x003c:
 		return "TLS_RSA_WITH_AES_128_CBC_SHA256", false
 	case 0x003d:
@@ -462,6 +535,30 @@ func tlsCipherName(raw string) (string, bool) {
 		return "TLS_AES_256_GCM_SHA384", false
 	case 0x1303:
 		return "TLS_CHACHA20_POLY1305_SHA256", false
+	case 0xc001:
+		return "TLS_ECDH_ECDSA_WITH_NULL_SHA", true
+	case 0xc002:
+		return "TLS_ECDH_ECDSA_WITH_RC4_128_SHA", true
+	case 0xc003:
+		return "TLS_ECDH_ECDSA_WITH_3DES_EDE_CBC_SHA", true
+	case 0xc006:
+		return "TLS_ECDHE_ECDSA_WITH_NULL_SHA", true
+	case 0xc007:
+		return "TLS_ECDHE_ECDSA_WITH_RC4_128_SHA", true
+	case 0xc008:
+		return "TLS_ECDHE_ECDSA_WITH_3DES_EDE_CBC_SHA", true
+	case 0xc00b:
+		return "TLS_ECDH_RSA_WITH_NULL_SHA", true
+	case 0xc00c:
+		return "TLS_ECDH_RSA_WITH_RC4_128_SHA", true
+	case 0xc00d:
+		return "TLS_ECDH_RSA_WITH_3DES_EDE_CBC_SHA", true
+	case 0xc010:
+		return "TLS_ECDHE_RSA_WITH_NULL_SHA", true
+	case 0xc011:
+		return "TLS_ECDHE_RSA_WITH_RC4_128_SHA", true
+	case 0xc012:
+		return "TLS_ECDHE_RSA_WITH_3DES_EDE_CBC_SHA", true
 	case 0xc02f:
 		return "TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256", false
 	case 0xc030:
@@ -478,6 +575,16 @@ func tlsCipherName(raw string) (string, bool) {
 		return "TLS_ECDHE_RSA_WITH_AES_128_CBC_SHA", false
 	case 0xc014:
 		return "TLS_ECDHE_RSA_WITH_AES_256_CBC_SHA", false
+	case 0xc015:
+		return "TLS_ECDH_anon_WITH_NULL_SHA", true
+	case 0xc016:
+		return "TLS_ECDH_anon_WITH_RC4_128_SHA", true
+	case 0xc017:
+		return "TLS_ECDH_anon_WITH_3DES_EDE_CBC_SHA", true
+	case 0xc018:
+		return "TLS_ECDH_anon_WITH_AES_128_CBC_SHA", true
+	case 0xc019:
+		return "TLS_ECDH_anon_WITH_AES_256_CBC_SHA", true
 	case 0xc009:
 		return "TLS_ECDHE_ECDSA_WITH_AES_128_CBC_SHA", false
 	case 0xc00a:

@@ -128,7 +128,7 @@ func (s *Server) handleComplianceEvidenceUpload(w http.ResponseWriter, r *http.R
 			_ = part.Close()
 			continue
 		}
-		name := filepath.Base(part.FileName())
+		name := filepath.Base(strings.ReplaceAll(part.FileName(), "\\", "/"))
 		a, ev, saveErr := s.compliance.UploadEvidence(id, caseID, name, part)
 		_ = part.Close()
 		if saveErr != nil {

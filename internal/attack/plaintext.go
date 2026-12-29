@@ -71,11 +71,12 @@ func (s *Service) runPlaintext(runCtx context.Context, j *job.Job, req Plaintext
 	if err := os.MkdirAll(s.cfg.CapturesDir, 0o755); err != nil {
 		return nil, fmt.Errorf("create captures dir: %w", err)
 	}
-	name := fmt.Sprintf("plain-%s-%s.pcap", req.Interface, time.Now().Format("20060102-150405"))
+	name := fmt.Sprintf("plain-%s-%s-%s.pcap", req.Interface, time.Now().Format("20060102-150405"), captureSuffix(j))
 	pcapPath := filepath.Join(s.cfg.CapturesDir, name)
 	args := []string{"-i", req.Interface, "-U", "-s", "0", "-w", pcapPath}
 	j.Logf("$ %s", sysop.FormatCommand("tcpdump", args...))
-	cmd := sysop.NewCommand(runCtx, []string{"TERM=dumb"}, "tcpdump", args...)
+	cmd := sysop.NewManagedCommand("tcpdump", args...)
+	cmd.Env = append(os.Environ(), "TERM=dumb")
 	cmd.Stdout = j
 	cmd.Stderr = j
 	if err := cmd.Start(); err != nil {
@@ -110,7 +111,7 @@ func (s *Service) runPlaintext(runCtx context.Context, j *job.Job, req Plaintext
 	timer.Stop()
 
 	info, statErr := os.Stat(pcapPath)
-	if statErr != nil || info.Size() == 0 {
+	if statErr != nil || info.Size() == 0 || (earlyErr != nil && info.Size() <= 24) {
 		if earlyErr != nil {
 			return nil, fmt.Errorf("tcpdump failed: %v — %s", earlyErr, strings.TrimSpace(sysop.TailLines(j.LogString(), 3)))
 		}
@@ -155,7 +156,7 @@ func (s *Service) analyzePcapData(ctx context.Context, pcapPath string) ([]HTTPR
 
 	httpRes, err := s.runner.Run(ctx, 30*time.Second, nil, "tshark", "-r", pcapPath, "-Y", "http.request", "-T", "fields", "-E", "separator=\t",
 		"-e", "frame.time_epoch", "-e", "ip.src", "-e", "tcp.srcport", "-e", "ip.dst", "-e", "tcp.dstport",
-		"-e", "http.request.method", "-e", "http.host", "-e", "http.request.uri")
+		"-e", "http.request.method", "-e", "http.host", "-e", "http.request.uri", "-e", "ipv6.src", "-e", "ipv6.dst")
 	if err != nil || !httpRes.OK() {
 		msg := "tshark HTTP analysis failed"
 		if err != nil {
@@ -174,15 +175,26 @@ func (s *Service) analyzePcapData(ctx context.Context, pcapPath string) ([]HTTPR
 			if len(fields) < 8 {
 				continue
 			}
+			for len(fields) < 10 {
+				fields = append(fields, "")
+			}
 			if len(reqs) >= 200 {
 				truncated = true
 				break
 			}
+			srcIP := fields[1]
+			if srcIP == "" {
+				srcIP = fields[8]
+			}
+			dstIP := fields[3]
+			if dstIP == "" {
+				dstIP = fields[9]
+			}
 			reqs = append(reqs, HTTPRequest{
 				Time:    formatEpoch(fields[0]),
-				SrcIP:   fields[1],
+				SrcIP:   srcIP,
 				SrcPort: fields[2],
-				DstIP:   fields[3],
+				DstIP:   dstIP,
 				DstPort: fields[4],
 				Method:  fields[5],
 				Host:    fields[6],
@@ -193,12 +205,14 @@ func (s *Service) analyzePcapData(ctx context.Context, pcapPath string) ([]HTTPR
 
 	const credFilter = `http.authorization || ftp.request.command == "PASS" || pop.request.command == "PASS" || imap.request.command == "LOGIN"`
 	credRes, credErr := s.runner.Run(ctx, 30*time.Second, nil, "tshark", "-r", pcapPath, "-Y", credFilter, "-T", "fields", "-E", "separator=\t",
-		"-e", "frame.time_epoch", "-e", "ip.src", "-e", "ip.dst", "-e", "_ws.col.Protocol", "-e", "_ws.col.Info")
+		"-e", "frame.time_epoch", "-e", "ip.src", "-e", "ip.dst", "-e", "_ws.col.Protocol", "-e", "_ws.col.Info",
+		"-e", "ipv6.src", "-e", "ipv6.dst")
 	hasCred := credErr == nil && credRes.OK()
 	if !hasCred {
 		// Fallback to the HTTP-only filter in case protocol fields differ.
 		credRes, credErr = s.runner.Run(ctx, 30*time.Second, nil, "tshark", "-r", pcapPath, "-Y", "http.authorization", "-T", "fields", "-E", "separator=\t",
-			"-e", "frame.time_epoch", "-e", "ip.src", "-e", "ip.dst", "-e", "_ws.col.Protocol", "-e", "_ws.col.Info")
+			"-e", "frame.time_epoch", "-e", "ip.src", "-e", "ip.dst", "-e", "_ws.col.Protocol", "-e", "_ws.col.Info",
+			"-e", "ipv6.src", "-e", "ipv6.dst")
 		hasCred = credErr == nil && credRes.OK()
 		if !hasCred {
 			warnings = append(warnings, "tshark credential analysis failed")
@@ -211,23 +225,31 @@ func (s *Service) analyzePcapData(ctx context.Context, pcapPath string) ([]HTTPR
 				continue
 			}
 			fields := strings.Split(line, "\t")
-			for len(fields) < 5 {
+			for len(fields) < 7 {
 				fields = append(fields, "")
 			}
 			if len(creds) >= 100 {
 				break
 			}
+			srcIP := fields[1]
+			if srcIP == "" {
+				srcIP = fields[5]
+			}
+			dstIP := fields[2]
+			if dstIP == "" {
+				dstIP = fields[6]
+			}
 			creds = append(creds, CleartextCredential{
 				Time:     formatEpoch(fields[0]),
-				SrcIP:    fields[1],
-				DstIP:    fields[2],
+				SrcIP:    srcIP,
+				DstIP:    dstIP,
 				Protocol: fields[3],
 				Info:     fields[4],
 			})
 		}
 	}
 
-	protoRes, err := s.runner.Run(ctx, 30*time.Second, nil, "tshark", "-r", pcapPath, "-Y", "ftp || telnet || pop || imap || smtp", "-T", "fields", "-e", "_ws.col.Protocol")
+	protoRes, err := s.runner.Run(ctx, 30*time.Second, nil, "tshark", "-r", pcapPath, "-Y", "ftp || telnet || pop || imap || smtp || mqtt", "-T", "fields", "-e", "_ws.col.Protocol")
 	if err == nil && protoRes.OK() {
 		counts := map[string]int{}
 		for _, line := range strings.Split(protoRes.Stdout, "\n") {

@@ -2,9 +2,12 @@ package attack
 
 import (
 	"bufio"
+	"context"
 	"fmt"
 	"os"
 	"strings"
+	"time"
+	"unicode/utf8"
 )
 
 const (
@@ -16,8 +19,13 @@ const (
 )
 
 var wordgenSpecialSuffixes = []string{
-	"!", "@", "#", "123", "1234", "12345", "123456", "888", "8888", "520", "5201314", "000",
+	"!", "@", "#", "1234", "12345", "123456", "8888", "5201314", "000",
 }
+
+var (
+	leetReplacer           = strings.NewReplacer("a", "@", "e", "3", "i", "1", "o", "0", "s", "$")
+	leetKeepVowelsReplacer = strings.NewReplacer("a", "@", "i", "1", "o", "0")
+)
 
 // GenerateExpandedWordlist builds a rule-based dictionary from base tokens:
 // case variants, leet substitutions, numeric suffixes (0..999), years
@@ -25,7 +33,10 @@ var wordgenSpecialSuffixes = []string{
 // 370 words this yields >1M WPA passphrase candidates, satisfying the legacy
 // "不少于 100 万弱密码" requirement without bundling a huge dictionary file.
 // It returns the number of candidates written (deduplicated base tokens).
-func GenerateExpandedWordlist(basePath, outPath string, maxCandidates int) (int, error) {
+func GenerateExpandedWordlist(ctx context.Context, basePath, outPath string, maxCandidates int) (int, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	if maxCandidates <= 0 || maxCandidates > maxWordgenCandidates {
 		maxCandidates = maxWordgenCandidates
 	}
@@ -43,7 +54,14 @@ func GenerateExpandedWordlist(basePath, outPath string, maxCandidates int) (int,
 	}
 	w := bufio.NewWriterSize(f, 1<<20)
 	count := 0
+	var cancelErr error
 	emit := func(cand string) bool {
+		if cancelErr == nil && count&0xfff == 0 {
+			if err := ctx.Err(); err != nil {
+				cancelErr = err
+				return false
+			}
+		}
 		if len(cand) < wordgenMinLength || len(cand) > wordgenMaxLength {
 			return true
 		}
@@ -56,6 +74,10 @@ func GenerateExpandedWordlist(basePath, outPath string, maxCandidates int) (int,
 	// locality: keep a small per-base map to skip duplicate variants (e.g.
 	// all-lowercase words produce the same lower/title/leet set).
 	for _, base := range bases {
+		if err := ctx.Err(); err != nil {
+			cancelErr = err
+			break
+		}
 		variants := wordVariants(base)
 		for _, v := range variants {
 			if !emit(v) {
@@ -66,7 +88,7 @@ func GenerateExpandedWordlist(basePath, outPath string, maxCandidates int) (int,
 					goto done
 				}
 			}
-			for year := 1990; year <= 2026; year++ {
+			for year := 1990; year <= max(2026, time.Now().Year()); year++ {
 				if !emit(fmt.Sprintf("%s%d", v, year)) {
 					goto done
 				}
@@ -79,6 +101,11 @@ func GenerateExpandedWordlist(basePath, outPath string, maxCandidates int) (int,
 		}
 	}
 done:
+	if cancelErr != nil {
+		_ = f.Close()
+		_ = os.Remove(tmp)
+		return 0, cancelErr
+	}
 	if err := w.Flush(); err != nil {
 		_ = f.Close()
 		_ = os.Remove(tmp)
@@ -142,8 +169,9 @@ func wordVariants(w string) []string {
 	add(w)
 	add(lower)
 	add(strings.ToUpper(lower))
-	if len(lower) > 0 {
-		add(strings.ToUpper(lower[:1]) + lower[1:])
+	if lower != "" {
+		r, size := utf8.DecodeRuneInString(lower)
+		add(strings.ToUpper(string(r)) + lower[size:])
 	}
 	add(leetSpeak(lower))
 	add(leetSpeakKeepVowels(lower))
@@ -151,11 +179,9 @@ func wordVariants(w string) []string {
 }
 
 func leetSpeak(s string) string {
-	r := strings.NewReplacer("a", "@", "e", "3", "i", "1", "o", "0", "s", "$")
-	return r.Replace(s)
+	return leetReplacer.Replace(s)
 }
 
 func leetSpeakKeepVowels(s string) string {
-	r := strings.NewReplacer("a", "@", "i", "1", "o", "0")
-	return r.Replace(s)
+	return leetKeepVowelsReplacer.Replace(s)
 }

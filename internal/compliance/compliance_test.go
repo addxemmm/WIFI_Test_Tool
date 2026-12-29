@@ -119,7 +119,7 @@ func TestEvidenceReportExport(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Report: %v", err)
 	}
-	for _, want := range []string{"车端 Wi-Fi 安全合规检测报告", "WIFI_COMP_001", "WIFI_COMP_010", "config-audit.txt", "通过 0 项", "待验证 10 项"} {
+	for _, want := range []string{"车端 Wi-Fi 安全合规检测报告", "WIFI_COMP_001", "WIFI_COMP_010", "config-audit.txt", "通过 0 项", "不适用 1 项", "待验证 9 项"} {
 		if !strings.Contains(report, want) {
 			t.Errorf("report missing %q", want)
 		}
@@ -145,16 +145,17 @@ func TestEvidenceReportExport(t *testing.T) {
 		_ = rc.Close()
 		files[f.Name] = data
 	}
-	for _, want := range []string{"00_meta/dut_info.json", "00_meta/assessment.json", "00_meta/sha256sums.txt", "03_report/WIFI_Compliance_Report.md", "02_evidence/WIFI_COMP_001/config-audit.txt"} {
+	evidenceEntry := "02_evidence/WIFI_COMP_001/" + ev.ID + "_config-audit.txt"
+	for _, want := range []string{"00_meta/dut_info.json", "00_meta/assessment.json", "00_meta/sha256sums.txt", "03_report/WIFI_Compliance_Report.md", evidenceEntry} {
 		if _, ok := files[want]; !ok {
 			t.Errorf("zip missing %s; entries=%v", want, keysOf(files))
 		}
 	}
-	if string(files["02_evidence/WIFI_COMP_001/config-audit.txt"]) != "hostapd config evidence" {
+	if string(files[evidenceEntry]) != "hostapd config evidence" {
 		t.Fatal("evidence content in zip mismatch")
 	}
 	sums := string(files["00_meta/sha256sums.txt"])
-	if !strings.Contains(sums, ev.SHA256+"  02_evidence/WIFI_COMP_001/config-audit.txt") {
+	if !strings.Contains(sums, ev.SHA256+"  "+evidenceEntry) {
 		t.Fatalf("sha256sums missing evidence hash: %s", sums)
 	}
 	// Delete evidence removes file and metadata.
@@ -236,7 +237,7 @@ func TestAutoEvaluateSBOMAndPcap(t *testing.T) {
 		switch {
 		case strings.Contains(joined, "-e frame.protocols"):
 			return sysop.Result{Stdout: "eth:ethertype:ip:tcp:http\t120\n"}, nil
-		case strings.Contains(joined, "tls.handshake.type == 1"):
+		case strings.Contains(joined, "tls.handshake.type == 2"):
 			return sysop.Result{Stdout: ""}, nil
 		case strings.Contains(joined, "http.request"):
 			return sysop.Result{Stdout: "1700000000\t10.0.0.2\t50000\t10.0.0.1\t80\tGET\texample.com\t/login\n"}, nil

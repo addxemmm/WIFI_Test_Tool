@@ -100,20 +100,28 @@ func (s *Service) StartCrack(ctx context.Context, req CrackRequest) (*job.Job, e
 			}
 			expandedPath := filepath.Join(s.cfg.RunDir, fmt.Sprintf("expanded-%s.txt", j.ID()))
 			j.Logf("[*] 生成规则扩展字典（大小写/leet/数字后缀/年份/特殊后缀）...")
-			n, genErr := GenerateExpandedWordlist(wlPath, expandedPath, maxWordgenCandidates)
+			n, genErr := GenerateExpandedWordlist(runCtx, wlPath, expandedPath, maxWordgenCandidates)
 			if genErr != nil {
 				return nil, genErr
 			}
+			defer os.Remove(expandedPath)
 			if n == 0 {
 				return nil, fmt.Errorf("rule expansion produced no valid 8-63 character candidates")
 			}
-			defer os.Remove(expandedPath)
 			wlPath = expandedPath
 			expandedCount = n
 			wlLabel = stringOr(wlLabel, "custom") + "+rules"
 			j.Logf("[*] 规则扩展完成: %d 条候选密码", n)
 		}
-		args := []string{"-w", wlPath, "-b", bssid, capPath}
+		keyPath := tempKeyFile(s.cfg.RunDir)
+		if keyPath != "" {
+			defer os.Remove(keyPath)
+		}
+		args := []string{"-w", wlPath, "-b", bssid}
+		if keyPath != "" {
+			args = append(args, "-l", keyPath)
+		}
+		args = append(args, capPath)
 		j.Logf("$ %s", sysop.FormatCommand("aircrack-ng", args...))
 		cmd := sysop.NewCommand(runCtx, []string{"TERM=dumb"}, "aircrack-ng", args...)
 		parser := &crackParser{}
@@ -124,15 +132,24 @@ func (s *Service) StartCrack(ctx context.Context, req CrackRequest) (*job.Job, e
 		code, _ := exitCodeOf(waitErr)
 		j.SetExitCode(code)
 		p := parser.snapshot()
+		found, key := p.found, p.key
+		if keyPath != "" {
+			if data, rerr := os.ReadFile(keyPath); rerr == nil {
+				if fileKey := strings.TrimRight(string(data), "\r\n"); fileKey != "" {
+					found = true
+					key = fileKey
+				}
+			}
+		}
 		result := map[string]any{
 			"capture":             req.Capture,
 			"bssid":               bssid,
 			"wordlist":            wlLabel,
 			"expand_rules":        req.ExpandRules,
 			"expanded_candidates": expandedCount,
-			"found":               p.found,
-			"key":                 p.key,
-			"key_not_found":       p.notFound,
+			"found":               found,
+			"key":                 key,
+			"key_not_found":       !found && (p.notFound || (waitErr == nil && code == 0)),
 			"keys_tested":         p.tested,
 			"keys_total":          p.total,
 			"exit_code":           code,
@@ -150,8 +167,8 @@ func (s *Service) StartCrack(ctx context.Context, req CrackRequest) (*job.Job, e
 			}
 			return result, fmt.Errorf("%s", msg)
 		}
-		if p.found {
-			j.Logf("[+] KEY FOUND: %s", p.key)
+		if found {
+			j.Logf("[+] KEY FOUND: %s", key)
 			return result, nil
 		}
 		if p.notFound {
@@ -179,6 +196,22 @@ type crackSnapshot struct {
 	total       int
 }
 
+var (
+	keyFoundRe  = regexp.MustCompile(`KEY FOUND!\s*\[\s*([^\]]*?)\s*\]`)
+	progressRe  = regexp.MustCompile(`(\d+)/(\d+)\s+keys tested`)
+	keyNotFound = regexp.MustCompile(`KEY NOT FOUND|Passphrase not in dictionary`)
+	ansiSeqRe   = regexp.MustCompile(`\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07]*(?:\x07|\x1b\\)|\x1b[@-Z\\-_]`)
+)
+
+const (
+	crackParserWindow  = 4096
+	crackParserOverlap = 1024
+)
+
+// crackParser incrementally normalizes aircrack-ng output chunks (CR to LF,
+// ANSI escape stripping) into a bounded rolling window. Each write scans only
+// the new chunk plus a small overlap of prior output so matches split across
+// writes still work without rescanning the full history.
 type crackParser struct {
 	mu          sync.Mutex
 	buf         string
@@ -192,36 +225,37 @@ type crackParser struct {
 	total       int
 }
 
-var (
-	keyFoundRe  = regexp.MustCompile(`KEY FOUND!\s*\[\s*([^\]]*?)\s*\]`)
-	progressRe  = regexp.MustCompile(`(\d+)/(\d+)\s+keys tested`)
-	keyNotFound = regexp.MustCompile(`KEY NOT FOUND|Passphrase not in dictionary`)
-)
-
 func (p *crackParser) Write(b []byte) (int, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	p.buf += string(b)
-	if len(p.buf) > 16384 {
-		p.buf = p.buf[len(p.buf)-16384:]
+	chunk := strings.ReplaceAll(string(b), "\r", "\n")
+	scan := chunk
+	if n := len(p.buf); n > 0 {
+		off := n - crackParserOverlap
+		if off < 0 {
+			off = 0
+		}
+		scan = p.buf[off:] + chunk
 	}
-	normalized := strings.ReplaceAll(p.buf, "\r", "\n")
-	if m := keyFoundRe.FindStringSubmatch(normalized); m != nil {
+	if strings.ContainsRune(scan, '\x1b') {
+		scan = ansiSeqRe.ReplaceAllString(scan, "")
+	}
+	if m := keyFoundRe.FindStringSubmatch(scan); m != nil {
 		p.found = true
 		p.key = strings.TrimSpace(m[1])
 	}
-	if keyNotFound.MatchString(normalized) {
+	if keyNotFound.MatchString(scan) {
 		p.notFound = true
 	}
-	if strings.Contains(normalized, "Packets contained no EAPOL data") || strings.Contains(normalized, "unable to process this AP") {
+	if strings.Contains(scan, "Packets contained no EAPOL data") || strings.Contains(scan, "unable to process this AP") {
 		p.noEAPOL = true
-		p.errorLine = firstMatchingLine(normalized, "no EAPOL")
+		p.errorLine = firstMatchingLine(scan, "no EAPOL")
 	}
-	if strings.Contains(normalized, "No valid WPA handshakes found") {
+	if strings.Contains(scan, "No valid WPA handshakes found") {
 		p.noHandshake = true
-		p.errorLine = firstMatchingLine(normalized, "No valid WPA handshakes")
+		p.errorLine = firstMatchingLine(scan, "No valid WPA handshakes")
 	}
-	if matches := progressRe.FindAllStringSubmatch(normalized, -1); len(matches) > 0 {
+	if matches := progressRe.FindAllStringSubmatch(scan, -1); len(matches) > 0 {
 		last := matches[len(matches)-1]
 		if a, err := strconv.Atoi(last[1]); err == nil {
 			p.tested = a
@@ -229,6 +263,10 @@ func (p *crackParser) Write(b []byte) (int, error) {
 		if b, err := strconv.Atoi(last[2]); err == nil {
 			p.total = b
 		}
+	}
+	p.buf = scan
+	if len(p.buf) > crackParserWindow {
+		p.buf = p.buf[len(p.buf)-crackParserWindow:]
 	}
 	return len(b), nil
 }
@@ -385,6 +423,22 @@ func (s *Service) SaveWordlist(name string, r io.Reader) (Wordlist, error) {
 	return Wordlist{Name: name, SizeBytes: written, Builtin: false, Source: "uploaded"}, nil
 }
 
+// tempKeyFile creates an empty file for aircrack-ng's -l option. It prefers
+// RunDir and falls back to the OS temp directory.
+func tempKeyFile(runDir string) string {
+	if runDir != "" && os.MkdirAll(runDir, 0o755) == nil {
+		if tmp, err := os.CreateTemp(runDir, "key-*"); err == nil {
+			_ = tmp.Close()
+			return tmp.Name()
+		}
+	}
+	if tmp, err := os.CreateTemp("", "wifi-key-*"); err == nil {
+		_ = tmp.Close()
+		return tmp.Name()
+	}
+	return ""
+}
+
 // DeleteWordlist removes an uploaded dictionary.
 func (s *Service) DeleteWordlist(name string) error {
 	if err := ValidateWordlistName(name); err != nil {
@@ -392,7 +446,10 @@ func (s *Service) DeleteWordlist(name string) error {
 	}
 	path := filepath.Join(s.cfg.UploadDir, name)
 	if _, err := os.Stat(path); err != nil {
-		return &wifi.ValidationError{Field: "name", Message: "uploaded wordlist not found"}
+		if os.IsNotExist(err) {
+			return fmt.Errorf("uploaded wordlist %q not found: %w", name, os.ErrNotExist)
+		}
+		return fmt.Errorf("stat wordlist: %w", err)
 	}
 	return os.Remove(path)
 }

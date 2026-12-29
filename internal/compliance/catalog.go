@@ -7,6 +7,7 @@ package compliance
 import (
 	"fmt"
 	"sort"
+	"strings"
 	"time"
 )
 
@@ -167,12 +168,13 @@ type ChecklistUpdate struct {
 
 // UpdateCaseRequest updates manual case fields.
 type UpdateCaseRequest struct {
-	Status      string            `json:"status"`
-	Risk        string            `json:"risk"`
-	Summary     string            `json:"summary"`
-	Remediation string            `json:"remediation"`
-	Notes       string            `json:"notes,omitempty"`
-	Checklist   []ChecklistUpdate `json:"checklist,omitempty"`
+	Status        string            `json:"status"`
+	Risk          string            `json:"risk"`
+	Summary       string            `json:"summary"`
+	Remediation   string            `json:"remediation"`
+	Notes         string            `json:"notes,omitempty"`
+	Checklist     []ChecklistUpdate `json:"checklist,omitempty"`
+	ClearFindings bool              `json:"clear_findings,omitempty"`
 }
 
 // AutoRequest carries inputs for automated case evaluation.
@@ -190,6 +192,7 @@ type AutoRequest struct {
 	WpaSupplicant string `json:"wpa_supplicant,omitempty"`
 	Firmware      string `json:"firmware,omitempty"`
 	VendorProof   bool   `json:"vendor_proof,omitempty"`
+	Mode          string `json:"mode,omitempty"`
 }
 
 func item(id, zh, en string) ChecklistItem {
@@ -342,7 +345,8 @@ func caseFromTemplate(t CaseTemplate, now time.Time) Case {
 	}
 }
 
-// Summarize computes status counts and highest risk of an assessment.
+// Summarize computes status counts and the highest risk among failing cases.
+// It returns an empty highest risk when no case has failed.
 func Summarize(a *Assessment) (SummaryCounts, string) {
 	counts := SummaryCounts{Total: len(a.Cases)}
 	best := ""
@@ -360,19 +364,26 @@ func Summarize(a *Assessment) (SummaryCounts, string) {
 		default:
 			counts.Pending++
 		}
-		if c.Status == "fail" || c.Status == "pending" {
-			if r, ok := rank[c.Risk]; ok && r < bestRank {
-				bestRank = r
-				best = c.Risk
-			}
-		} else if best == "" {
-			if r, ok := rank[c.Risk]; ok && r < bestRank {
-				bestRank = r
-				best = c.Risk
-			}
+		if c.Status != "fail" {
+			continue
+		}
+		if r, ok := rank[c.Risk]; ok && r < bestRank {
+			bestRank = r
+			best = c.Risk
 		}
 	}
 	return counts, best
+}
+
+// inapplicableForMode reports whether a case does not apply to the DUT mode.
+func inapplicableForMode(mode, caseID string) bool {
+	switch strings.ToUpper(strings.TrimSpace(mode)) {
+	case "AP":
+		return caseID == "WIFI_COMP_009"
+	case "STA":
+		return caseID == "WIFI_COMP_002"
+	}
+	return false
 }
 
 // EvidenceCount counts all evidence attached to an assessment.

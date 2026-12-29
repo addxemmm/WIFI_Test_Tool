@@ -10,10 +10,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log"
 	"os"
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -42,7 +44,6 @@ type Service struct {
 
 	mu    sync.RWMutex
 	items map[string]*Assessment
-	order []string
 }
 
 // New creates a compliance Service.
@@ -54,10 +55,221 @@ func New(cfg config.Config, runner sysop.Runner, atk *attack.Service) *Service {
 	if dir == "" {
 		dir = filepath.Join(cfg.DataDir, "evidence")
 	}
-	return &Service{
+	s := &Service{
 		cfg: cfg, runner: runner, atk: atk, dir: dir,
 		items: map[string]*Assessment{},
 	}
+	s.loadPersisted()
+	return s
+}
+
+type diskEvidence struct {
+	ID         string    `json:"id"`
+	CaseID     string    `json:"case_id"`
+	Filename   string    `json:"filename"`
+	StoredName string    `json:"stored_name"`
+	SizeBytes  int64     `json:"size_bytes"`
+	SHA256     string    `json:"sha256"`
+	UploadedAt time.Time `json:"uploaded_at"`
+	Auto       bool      `json:"auto,omitempty"`
+}
+
+type diskCase struct {
+	ID          string          `json:"id"`
+	Name        string          `json:"name"`
+	NameEn      string          `json:"name_en"`
+	Standard    string          `json:"standard"`
+	Modes       []string        `json:"modes"`
+	Purpose     string          `json:"purpose"`
+	PurposeEn   string          `json:"purpose_en,omitempty"`
+	RiskDefault string          `json:"risk_default"`
+	AutoKind    string          `json:"auto_kind,omitempty"`
+	Status      string          `json:"status"`
+	Risk        string          `json:"risk"`
+	Summary     string          `json:"summary"`
+	Remediation string          `json:"remediation"`
+	Notes       string          `json:"notes,omitempty"`
+	Checklist   []ChecklistItem `json:"checklist"`
+	Findings    []Finding       `json:"findings"`
+	AutoResult  *AutoResult     `json:"auto_result,omitempty"`
+	Evidence    []diskEvidence  `json:"evidence"`
+	UpdatedAt   time.Time       `json:"updated_at"`
+}
+
+type diskAssessment struct {
+	ID        string     `json:"id"`
+	Name      string     `json:"name"`
+	DUT       DUTInfo    `json:"dut"`
+	Status    string     `json:"status"`
+	Notes     string     `json:"notes,omitempty"`
+	CreatedAt time.Time  `json:"created_at"`
+	UpdatedAt time.Time  `json:"updated_at"`
+	Cases     []diskCase `json:"cases"`
+	Version   string     `json:"version,omitempty"`
+}
+
+func toDiskAssessment(a *Assessment) diskAssessment {
+	d := diskAssessment{
+		ID: a.ID, Name: a.Name, DUT: a.DUT, Status: a.Status, Notes: a.Notes,
+		CreatedAt: a.CreatedAt, UpdatedAt: a.UpdatedAt, Version: a.Version,
+		Cases: make([]diskCase, 0, len(a.Cases)),
+	}
+	for i := range a.Cases {
+		c := &a.Cases[i]
+		dc := diskCase{
+			ID: c.ID, Name: c.Name, NameEn: c.NameEn, Standard: c.Standard,
+			Modes: append([]string{}, c.Modes...), Purpose: c.Purpose, PurposeEn: c.PurposeEn,
+			RiskDefault: c.RiskDefault, AutoKind: c.AutoKind, Status: c.Status, Risk: c.Risk,
+			Summary: c.Summary, Remediation: c.Remediation, Notes: c.Notes,
+			Checklist:  append([]ChecklistItem{}, c.Checklist...),
+			Findings:   append([]Finding{}, c.Findings...),
+			AutoResult: c.AutoResult,
+			Evidence:   make([]diskEvidence, 0, len(c.Evidence)),
+			UpdatedAt:  c.UpdatedAt,
+		}
+		for _, ev := range c.Evidence {
+			dc.Evidence = append(dc.Evidence, diskEvidence{
+				ID: ev.ID, CaseID: ev.CaseID, Filename: ev.Filename, StoredName: ev.StoredName,
+				SizeBytes: ev.SizeBytes, SHA256: ev.SHA256, UploadedAt: ev.UploadedAt, Auto: ev.Auto,
+			})
+		}
+		d.Cases = append(d.Cases, dc)
+	}
+	return d
+}
+
+func fromDiskAssessment(d diskAssessment) *Assessment {
+	a := &Assessment{
+		ID: d.ID, Name: d.Name, DUT: d.DUT, Status: d.Status, Notes: d.Notes,
+		CreatedAt: d.CreatedAt, UpdatedAt: d.UpdatedAt, Version: d.Version,
+		Cases: make([]Case, 0, len(d.Cases)),
+	}
+	for _, dc := range d.Cases {
+		c := Case{
+			ID: dc.ID, Name: dc.Name, NameEn: dc.NameEn, Standard: dc.Standard,
+			Modes: append([]string{}, dc.Modes...), Purpose: dc.Purpose, PurposeEn: dc.PurposeEn,
+			RiskDefault: dc.RiskDefault, AutoKind: dc.AutoKind, Status: dc.Status, Risk: dc.Risk,
+			Summary: dc.Summary, Remediation: dc.Remediation, Notes: dc.Notes,
+			Checklist: append([]ChecklistItem{}, dc.Checklist...),
+			Findings:  append([]Finding{}, dc.Findings...),
+			Evidence:  make([]Evidence, 0, len(dc.Evidence)),
+			UpdatedAt: dc.UpdatedAt,
+		}
+		if dc.AutoResult != nil {
+			ar := *dc.AutoResult
+			ar.Details = append([]AutoDetail{}, dc.AutoResult.Details...)
+			ar.Findings = append([]Finding{}, dc.AutoResult.Findings...)
+			c.AutoResult = &ar
+		}
+		for _, ev := range dc.Evidence {
+			c.Evidence = append(c.Evidence, Evidence{
+				ID: ev.ID, CaseID: ev.CaseID, Filename: ev.Filename, StoredName: ev.StoredName,
+				SizeBytes: ev.SizeBytes, SHA256: ev.SHA256, UploadedAt: ev.UploadedAt, Auto: ev.Auto,
+			})
+		}
+		a.Cases = append(a.Cases, c)
+	}
+	return a
+}
+
+func (s *Service) loadPersisted() {
+	if s.dir == "" {
+		return
+	}
+	entries, err := os.ReadDir(s.dir)
+	if err != nil {
+		return
+	}
+	for _, e := range entries {
+		if !e.IsDir() || !idRe.MatchString(e.Name()) {
+			continue
+		}
+		path := filepath.Join(s.dir, e.Name(), "assessment.json")
+		data, rerr := os.ReadFile(path)
+		if rerr != nil {
+			if !os.IsNotExist(rerr) {
+				log.Printf("compliance: skip assessment %s: %v", path, rerr)
+			}
+			continue
+		}
+		var d diskAssessment
+		if derr := json.Unmarshal(data, &d); derr != nil {
+			log.Printf("compliance: skip corrupt assessment %s: %v", path, derr)
+			continue
+		}
+		a := fromDiskAssessment(d)
+		if a.ID == "" {
+			a.ID = e.Name()
+		}
+		if !idRe.MatchString(a.ID) || a.ID != e.Name() {
+			log.Printf("compliance: skip assessment %s: id mismatch (%q)", path, a.ID)
+			continue
+		}
+		invalidEvidence := false
+		for ci := range a.Cases {
+			for _, ev := range a.Cases[ci].Evidence {
+				if !validStoredName(ev.StoredName) {
+					log.Printf("compliance: skip assessment %s: evidence %q has invalid stored_name", a.ID, ev.ID)
+					invalidEvidence = true
+					break
+				}
+			}
+			if invalidEvidence {
+				break
+			}
+		}
+		if invalidEvidence {
+			continue
+		}
+		if _, exists := s.items[a.ID]; exists {
+			continue
+		}
+		s.items[a.ID] = a
+	}
+}
+
+// validStoredName reports whether a persisted evidence file name stays inside
+// the assessment's evidence directory.
+func validStoredName(name string) bool {
+	return name != "" && filepath.Base(name) == name && !strings.Contains(name, "..")
+}
+
+// saveLocked atomically persists an assessment to <dir>/<id>/assessment.json.
+func (s *Service) saveLocked(a *Assessment) error {
+	if s.dir == "" || a == nil || !idRe.MatchString(a.ID) {
+		return nil
+	}
+	data, err := json.MarshalIndent(toDiskAssessment(a), "", "  ")
+	if err != nil {
+		return fmt.Errorf("marshal assessment: %w", err)
+	}
+	dir := filepath.Join(s.dir, a.ID)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return fmt.Errorf("create assessment dir: %w", err)
+	}
+	tmp, err := os.CreateTemp(dir, ".assessment-*.tmp")
+	if err != nil {
+		return fmt.Errorf("create temp assessment: %w", err)
+	}
+	tmpName := tmp.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpName)
+		}
+	}()
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		return fmt.Errorf("write assessment: %w", err)
+	}
+	if err := tmp.Close(); err != nil {
+		return fmt.Errorf("close assessment: %w", err)
+	}
+	if err := os.Rename(tmpName, filepath.Join(dir, "assessment.json")); err != nil {
+		return fmt.Errorf("rename assessment: %w", err)
+	}
+	cleanup = false
+	return nil
 }
 
 // List returns assessment summaries ordered by most recently updated.
@@ -101,20 +313,26 @@ func (s *Service) Create(req CreateRequest) (*Assessment, error) {
 		return nil, &wifi.ConflictError{Message: fmt.Sprintf("too many assessments in memory (max %d); delete unused ones first", maxAssessments)}
 	}
 	now := time.Now()
-	id := randomID(4)
+	id := randomID(6)
 	for _, exists := s.items[id]; exists; _, exists = s.items[id] {
-		id = randomID(4)
+		id = randomID(6)
 	}
 	a := &Assessment{
 		ID: id, Name: name, DUT: req.DUT, Status: "in_progress",
 		Notes: req.Notes, Version: req.Version, CreatedAt: now, UpdatedAt: now,
-		Cases: []Case{},
+		Cases: make([]Case, 0, len(buildTemplates())),
 	}
 	for _, tpl := range buildTemplates() {
-		a.Cases = append(a.Cases, caseFromTemplate(tpl, now))
+		c := caseFromTemplate(tpl, now)
+		if inapplicableForMode(req.DUT.Mode, tpl.ID) {
+			c.Status = "na"
+		}
+		a.Cases = append(a.Cases, c)
+	}
+	if err := s.saveLocked(a); err != nil {
+		return nil, err
 	}
 	s.items[id] = a
-	s.order = append(s.order, id)
 	return cloneAssessment(a), nil
 }
 
@@ -137,12 +355,6 @@ func (s *Service) Delete(id string) error {
 		return notFound("assessment", id)
 	}
 	delete(s.items, id)
-	for i, v := range s.order {
-		if v == id {
-			s.order = append(s.order[:i], s.order[i+1:]...)
-			break
-		}
-	}
 	if idRe.MatchString(id) && s.dir != "" {
 		_ = os.RemoveAll(filepath.Join(s.dir, id))
 	}
@@ -167,22 +379,31 @@ func (s *Service) UpdateMeta(id string, req UpdateMetaRequest) (*Assessment, err
 	if req.Status != "" && req.Status != "in_progress" && req.Status != "completed" {
 		return nil, &wifi.ValidationError{Field: "status", Message: "status must be in_progress or completed"}
 	}
+	if len([]rune(req.Version)) > 64 {
+		return nil, &wifi.ValidationError{Field: "version", Message: "version must be at most 64 characters"}
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	a, ok := s.items[id]
 	if !ok {
 		return nil, notFound("assessment", id)
 	}
-	a.Name = name
-	a.DUT = req.DUT
-	a.Notes = req.Notes
-	a.Version = req.Version
+	clone := cloneAssessment(a)
+	clone.Name = name
+	clone.DUT = req.DUT
+	clone.Notes = req.Notes
+	clone.Version = req.Version
 	if req.Status != "" {
-		a.Status = req.Status
+		clone.Status = req.Status
+	} else {
+		refreshStatus(clone)
 	}
-	a.UpdatedAt = time.Now()
-	refreshStatus(a)
-	return cloneAssessment(a), nil
+	clone.UpdatedAt = time.Now()
+	if err := s.saveLocked(clone); err != nil {
+		return nil, err
+	}
+	s.items[id] = clone
+	return cloneAssessment(clone), nil
 }
 
 // UpdateCase updates manual fields/checklist of one case.
@@ -202,11 +423,12 @@ func (s *Service) UpdateCase(id, caseID string, req UpdateCaseRequest) (*Assessm
 	if !ok {
 		return nil, notFound("assessment", id)
 	}
-	idx := a.CaseIndex(caseID)
+	clone := cloneAssessment(a)
+	idx := clone.CaseIndex(caseID)
 	if idx < 0 {
 		return nil, notFound("case", caseID)
 	}
-	c := &a.Cases[idx]
+	c := &clone.Cases[idx]
 	updates := map[string]bool{}
 	for _, u := range req.Checklist {
 		updates[u.ID] = u.Checked
@@ -225,10 +447,17 @@ func (s *Service) UpdateCase(id, caseID string, req UpdateCaseRequest) (*Assessm
 	c.Summary = req.Summary
 	c.Remediation = req.Remediation
 	c.Notes = req.Notes
+	if req.Status == "na" || req.ClearFindings {
+		c.Findings = []Finding{}
+	}
 	c.UpdatedAt = time.Now()
-	a.UpdatedAt = c.UpdatedAt
-	refreshStatus(a)
-	return cloneAssessment(a), nil
+	clone.UpdatedAt = c.UpdatedAt
+	refreshStatus(clone)
+	if err := s.saveLocked(clone); err != nil {
+		return nil, err
+	}
+	s.items[id] = clone
+	return cloneAssessment(clone), nil
 }
 
 // AutoEvaluate runs automated evidence collection/evaluation for one case.
@@ -245,6 +474,7 @@ func (s *Service) AutoEvaluate(ctx context.Context, id, caseID string, req AutoR
 		return nil, notFound("case", caseID)
 	}
 	autoKind := a.Cases[idx].AutoKind
+	dutMode := a.DUT.Mode
 	s.mu.RUnlock()
 	if autoKind == "" {
 		return nil, &wifi.ValidationError{Field: "case_id", Message: fmt.Sprintf("%s has no automated evaluation; use checklist/manual edit", caseID)}
@@ -263,6 +493,9 @@ func (s *Service) AutoEvaluate(ctx context.Context, id, caseID string, req AutoR
 	case "ports":
 		ar, payload, err = s.evalPorts(ctx, req)
 	case "sbom":
+		if req.Mode == "" {
+			req.Mode = dutMode
+		}
 		ar, payload, err = s.evalSBOM(req)
 	default:
 		return nil, &wifi.ValidationError{Field: "case_id", Message: "unsupported automated evaluation kind: " + autoKind}
@@ -291,7 +524,8 @@ func (s *Service) AutoEvaluate(ctx context.Context, id, caseID string, req AutoR
 	if idx < 0 {
 		return nil, notFound("case", caseID)
 	}
-	c := &a.Cases[idx]
+	clone := cloneAssessment(a)
+	c := &clone.Cases[idx]
 	c.AutoResult = &ar
 	if ar.SuggestedStatus != "" {
 		c.Status = ar.SuggestedStatus
@@ -302,12 +536,22 @@ func (s *Service) AutoEvaluate(ctx context.Context, id, caseID string, req AutoR
 	c.Summary = ar.Summary
 	c.Findings = append([]Finding(nil), ar.Findings...)
 	c.UpdatedAt = ar.CheckedAt
-	if err := s.replaceAutoEvidenceLocked(a, c, fmt.Sprintf("auto-%s-%s.json", caseID, ar.CheckedAt.Format("20060102-150405")), evidenceBytes); err != nil {
+	oldAuto, newAuto, err := s.stageAutoEvidence(clone, c, fmt.Sprintf("auto-%s-%s.json", caseID, ar.CheckedAt.Format("20060102-150405")), evidenceBytes)
+	if err != nil {
 		return nil, err
 	}
-	a.UpdatedAt = ar.CheckedAt
-	refreshStatus(a)
-	return cloneAssessment(a), nil
+	clone.UpdatedAt = ar.CheckedAt
+	refreshStatus(clone)
+	if err := s.saveLocked(clone); err != nil {
+		s.removeEvidenceFile(clone.ID, newAuto)
+		return nil, err
+	}
+	// Persisted successfully: unlink superseded auto evidence and publish.
+	for _, name := range oldAuto {
+		s.removeEvidenceFile(clone.ID, name)
+	}
+	s.items[id] = clone
+	return cloneAssessment(clone), nil
 }
 
 func (s *Service) evalScan(ctx context.Context, caseID string, req AutoRequest) (AutoResult, any, error) {
@@ -355,30 +599,50 @@ func (s *Service) evalScan(ctx context.Context, caseID string, req AutoRequest) 
 		AutoDetail{Label: "PMF (802.11w)", Value: pmfText(mfp), Status: pmfStatus(mfp)},
 		AutoDetail{Label: "WPS", Value: wpsText(n), Status: wpsStatus(n)},
 	)
+	if caseID == "WIFI_COMP_003" && n.RSN != nil && strings.TrimSpace(n.RSN.GroupMgmtCipher) != "" {
+		details = append(details, AutoDetail{Label: "管理帧保护套件 (BIP)", Value: n.RSN.GroupMgmtCipher, Status: "info"})
+	}
 	findings := make([]Finding, 0, len(n.Security.Findings))
+	findingIDs := map[string]bool{}
 	for _, f := range n.Security.Findings {
+		if !scanFindingRelevant(caseID, f.ID) {
+			continue
+		}
+		findingIDs[f.ID] = true
 		findings = append(findings, Finding{Severity: f.Severity, Title: f.Title, Detail: f.Detail, Remediation: f.Recommendation})
 	}
 	ar := AutoResult{Details: details, Findings: findings}
 	if caseID == "WIFI_COMP_001" {
-		weak := n.Security.Level == "fail" || strings.HasPrefix(n.Security.Protocol, "WPA-PSK") || strings.HasPrefix(n.Security.Protocol, "WPA/") ||
-			n.Security.Protocol == "Open" || n.Security.Protocol == "WEP" || n.Security.Protocol == "WPA"
-		if weak {
+		failIDs := []string{"tkip_cipher", "wep_cipher", "wpa1_compat", "wpa1_only", "open_network", "wep_encryption"}
+		failed := false
+		for _, id := range failIDs {
+			if findingIDs[id] {
+				failed = true
+				break
+			}
+		}
+		proto := n.Security.Protocol
+		clean := proto == "WPA2-PSK" || proto == "WPA3-SAE" || proto == "WPA2/3-Enterprise"
+		transition := proto == "WPA2/WPA3 (PSK+SAE)"
+		if !failed && !clean && !transition {
+			failed = true
+		}
+		switch {
+		case failed:
 			ar.SuggestedStatus = "fail"
 			ar.SuggestedRisk = "high"
-			if n.Security.Protocol == "Open" || n.Security.Protocol == "WEP" {
+			if findingIDs["open_network"] || findingIDs["wep_encryption"] || findingIDs["wep_cipher"] {
 				ar.SuggestedRisk = "critical"
 			}
-			ar.Summary = fmt.Sprintf("目标 %s (%s) 使用 %s，不满足 WPA2-PSK/WPA3-SAE/Enterprise 基线要求。", ssidLabel, n.BSSID, n.Security.Protocol)
-		} else {
+			ar.Summary = fmt.Sprintf("目标 %s (%s) 使用 %s，不满足 WPA2-PSK/WPA3-SAE/Enterprise 基线要求。", ssidLabel, n.BSSID, proto)
+		case findingIDs["wpa3_transition"] || findingIDs["wps_enabled"]:
+			ar.SuggestedStatus = "pending"
+			ar.SuggestedRisk = "medium"
+			ar.Summary = fmt.Sprintf("目标 %s (%s) 使用 %s，但存在 WPA3 过渡模式或 WPS 等需人工复核项，请确认整改计划。", ssidLabel, n.BSSID, proto)
+		default:
 			ar.SuggestedStatus = "pass"
 			ar.SuggestedRisk = "low"
-			for _, f := range n.Security.Findings {
-				if f.Severity == "medium" {
-					ar.SuggestedRisk = "medium"
-				}
-			}
-			ar.Summary = fmt.Sprintf("目标 %s (%s) 使用 %s，满足接入认证与加密套件基线要求。", ssidLabel, n.BSSID, n.Security.Protocol)
+			ar.Summary = fmt.Sprintf("目标 %s (%s) 使用 %s，满足接入认证与加密套件基线要求。", ssidLabel, n.BSSID, proto)
 		}
 	} else { // WIFI_COMP_003
 		switch mfp {
@@ -394,11 +658,13 @@ func (s *Service) evalScan(ctx context.Context, caseID string, req AutoRequest) 
 			ar.SuggestedStatus = "fail"
 			ar.SuggestedRisk = "medium"
 			ar.Summary = fmt.Sprintf("目标 %s 未启用 PMF (802.11w)，存在 DeAuth/Disassoc 泛洪断网风险。", n.BSSID)
-			ar.Findings = append(ar.Findings, Finding{
-				Severity: "medium", Title: "未启用 PMF (802.11w)",
-				Detail:      "热点/客户端未声明 MFP-capable/MFP-required，管理帧不受保护。",
-				Remediation: "在 AP/STA 上启用 ieee80211w=2（强制 PMF），兼容旧终端时先评估可选模式并制定升级计划。",
-			})
+			if !findingIDs["pmf_not_required"] {
+				ar.Findings = append(ar.Findings, Finding{
+					Severity: "medium", Title: "未启用 PMF (802.11w)",
+					Detail:      "热点/客户端未声明 MFP-capable/MFP-required，管理帧不受保护。",
+					Remediation: "在 AP/STA 上启用 ieee80211w=2（强制 PMF），兼容旧终端时先评估可选模式并制定升级计划。",
+				})
+			}
 		}
 	}
 	payload := map[string]any{"interface": req.Interface, "bssid": n.BSSID, "network": n, "scan_count": res.Count}
@@ -441,15 +707,28 @@ func (s *Service) evalPcap(ctx context.Context, req AutoRequest) (AutoResult, an
 		{Label: "遗留明文协议", Value: fmt.Sprintf("%d 类", len(res.LegacyProtocols)), Status: countStatus(len(res.LegacyProtocols), "high")},
 		{Label: "TLS 握手", Value: tlsSummary, Status: tlsStatus(res.TLS)},
 	}
+	if len(res.Warnings) > 0 {
+		for _, w := range res.Warnings {
+			details = append(details, AutoDetail{Label: "分析警告", Value: w, Status: "warn"})
+		}
+	}
+	if res.FrameCount == 0 {
+		details = append(details, AutoDetail{Label: "抓包帧数", Value: "0", Status: "warn", Detail: "抓包为空或无法解析，无法据此判定传输加密合规。"})
+	}
 	ar := AutoResult{Details: details, Findings: findings}
-	if len(findings) > 0 {
+	switch {
+	case len(findings) > 0:
 		ar.SuggestedStatus = "fail"
 		ar.SuggestedRisk = "high"
 		if hasSeverity(findings, "critical") {
 			ar.SuggestedRisk = "critical"
 		}
 		ar.Summary = fmt.Sprintf("抓包 %s 发现明文/弱加密传输问题（%d 项自动发现），不满足传输机密性要求。", capture, len(findings))
-	} else {
+	case len(res.Warnings) > 0 || res.FrameCount == 0:
+		ar.SuggestedStatus = "pending"
+		ar.SuggestedRisk = "medium"
+		ar.Summary = fmt.Sprintf("抓包 %s 分析不完整或失败（%d 帧，%d 条警告），需人工复核后判定。", capture, res.FrameCount, len(res.Warnings))
+	default:
 		ar.SuggestedStatus = "pass"
 		ar.SuggestedRisk = "low"
 		ar.Summary = fmt.Sprintf("抓包 %s 未发现明文 HTTP/凭据/遗留协议或弱 TLS（%d 帧）。", capture, res.FrameCount)
@@ -463,6 +742,22 @@ func (s *Service) evalPcap(ctx context.Context, req AutoRequest) (AutoResult, an
 	return ar, payload, nil
 }
 
+func scanFindingRelevant(caseID, findingID string) bool {
+	if caseID == "WIFI_COMP_003" {
+		return findingID == "pmf_not_required"
+	}
+	switch findingID {
+	case "open_network", "wep_encryption", "wpa1_compat", "wpa1_only", "tkip_cipher", "wep_cipher", "wpa3_transition", "wps_enabled":
+		return true
+	}
+	return false
+}
+
+// runPortScan is a seam for deterministic compliance tests.
+var runPortScan = func(ctx context.Context, atk *attack.Service, req attack.PortScanRequest) (attack.PortScanResult, error) {
+	return atk.PortScan(ctx, req)
+}
+
 func (s *Service) evalPorts(ctx context.Context, req AutoRequest) (AutoResult, any, error) {
 	if strings.TrimSpace(req.Target) == "" {
 		return AutoResult{}, nil, &wifi.ValidationError{Field: "target", Message: "target IP or hostname is required"}
@@ -470,8 +765,26 @@ func (s *Service) evalPorts(ctx context.Context, req AutoRequest) (AutoResult, a
 	if s.atk == nil {
 		return AutoResult{}, nil, fmt.Errorf("attack service is not configured")
 	}
-	res, err := s.atk.PortScan(ctx, attack.PortScanRequest{
-		Target: req.Target, Preset: req.Preset, Ports: req.Ports, TimeoutMs: req.TimeoutMs, BaselinePorts: req.BaselinePorts,
+	basePorts, err := attack.PortsForPreset(req.Preset, req.Ports)
+	if err != nil {
+		return AutoResult{}, nil, err
+	}
+	merged := make([]int, 0, len(basePorts)+len(req.BaselinePorts)+len(attack.HighRiskPorts()))
+	merged = append(merged, basePorts...)
+	merged = append(merged, attack.HighRiskPorts()...)
+	merged = append(merged, req.BaselinePorts...)
+	seen := make(map[int]bool, len(merged))
+	portSpecs := make([]string, 0, len(merged))
+	sort.Ints(merged)
+	for _, p := range merged {
+		if p < 1 || p > 65535 || seen[p] {
+			continue
+		}
+		seen[p] = true
+		portSpecs = append(portSpecs, strconv.Itoa(p))
+	}
+	res, err := runPortScan(ctx, s.atk, attack.PortScanRequest{
+		Target: req.Target, Preset: "custom", Ports: strings.Join(portSpecs, ","), TimeoutMs: req.TimeoutMs, BaselinePorts: req.BaselinePorts,
 	})
 	if err != nil {
 		return AutoResult{}, nil, err
@@ -484,11 +797,22 @@ func (s *Service) evalPorts(ctx context.Context, req AutoRequest) (AutoResult, a
 		{Label: "目标", Value: fmt.Sprintf("%s (%s)", res.Target, res.Resolved), Status: "info"},
 		{Label: "扫描端口数", Value: fmt.Sprintf("%d", res.ScannedPorts), Status: "info"},
 	}
+	if res.TimedOut {
+		details = append(details, AutoDetail{Label: "扫描状态", Value: "超时未完成", Status: "warn", Detail: fmt.Sprintf("仅完成 %d 个端口，结果可能不完整。", res.ScannedPorts)})
+	}
 	for _, op := range res.OpenPorts {
 		st := "info"
 		for _, f := range res.Findings {
-			if f.Port == op.Port && (f.Severity == "high" || f.Severity == "critical") {
+			if f.Port != op.Port {
+				continue
+			}
+			switch f.Severity {
+			case "critical", "high":
 				st = "fail"
+			case "medium":
+				if st != "fail" {
+					st = "warn"
+				}
 			}
 		}
 		if st == "info" && res.BaselineProvided && !containsPort(res.BaselinePorts, op.Port) {
@@ -501,9 +825,18 @@ func (s *Service) evalPorts(ctx context.Context, req AutoRequest) (AutoResult, a
 	} else {
 		details = append(details, AutoDetail{Label: "端口基线比对", Value: "未提供合法端口基线", Status: "warn", Detail: "未提供 baseline_ports 时仅按高风险端口表评估，建议补充供应商端口基线。"})
 	}
+	// Only findings tied to an actual exposed port count as a port-exposure
+	// failure; scan-level findings (e.g. Timeout, Port == 0) leave the
+	// assessment pending so an incomplete scan can never pass or fail falsely.
+	exposureFindings := 0
+	for _, f := range res.Findings {
+		if f.Port != 0 {
+			exposureFindings++
+		}
+	}
 	ar := AutoResult{Details: details, Findings: findings}
 	switch {
-	case len(findings) > 0:
+	case exposureFindings > 0:
 		ar.SuggestedStatus = "fail"
 		ar.SuggestedRisk = "high"
 		if hasSeverity(findings, "critical") {
@@ -511,7 +844,18 @@ func (s *Service) evalPorts(ctx context.Context, req AutoRequest) (AutoResult, a
 		} else if !hasSeverity(findings, "high") {
 			ar.SuggestedRisk = "medium"
 		}
-		ar.Summary = fmt.Sprintf("目标 %s 开放 %d 个端口，发现 %d 项暴露面问题（高风险或清单外端口）。", res.Target, len(res.OpenPorts), len(findings))
+		ar.Summary = fmt.Sprintf("目标 %s 开放 %d 个端口，发现 %d 项暴露面问题（高风险或清单外端口）。", res.Target, len(res.OpenPorts), exposureFindings)
+	case !res.BaselineProvided || res.TimedOut:
+		ar.SuggestedStatus = "pending"
+		ar.SuggestedRisk = "medium"
+		switch {
+		case !res.BaselineProvided && res.TimedOut:
+			ar.Summary = fmt.Sprintf("目标 %s 端口扫描超时（完成 %d 个端口）且未提供合法端口基线，无法完成暴露面合规判定。", res.Target, res.ScannedPorts)
+		case res.TimedOut:
+			ar.Summary = fmt.Sprintf("目标 %s 端口扫描超时未完成（完成 %d 个端口），需重新扫描后判定。", res.Target, res.ScannedPorts)
+		default:
+			ar.Summary = fmt.Sprintf("目标 %s 未提供合法端口基线，仅完成高风险端口检查，需补充基线后复核。", res.Target)
+		}
 	default:
 		ar.SuggestedStatus = "pass"
 		ar.SuggestedRisk = "low"
@@ -534,21 +878,33 @@ func (s *Service) evalSBOM(req AutoRequest) (AutoResult, any, error) {
 	return ar, payload, nil
 }
 
-func (s *Service) replaceAutoEvidenceLocked(a *Assessment, c *Case, filename string, data []byte) error {
-	// Remove previous auto evidence for this case.
-	kept := c.Evidence[:0]
+// stageAutoEvidence replaces auto evidence on a staged (cloned) case. It
+// writes the new evidence file and returns the superseded stored names so the
+// caller can unlink them only after persistence succeeds.
+func (s *Service) stageAutoEvidence(a *Assessment, c *Case, filename string, data []byte) (oldNames []string, newName string, err error) {
+	kept := make([]Evidence, 0, len(c.Evidence))
 	for _, ev := range c.Evidence {
 		if ev.Auto {
-			if ev.StoredName != "" && idRe.MatchString(a.ID) {
-				_ = os.Remove(filepath.Join(s.dir, a.ID, ev.StoredName))
+			if validStoredName(ev.StoredName) {
+				oldNames = append(oldNames, ev.StoredName)
 			}
 			continue
 		}
 		kept = append(kept, ev)
 	}
 	c.Evidence = kept
-	_, err := s.addEvidenceBytesLocked(a, c, filename, data, true)
-	return err
+	ev, err := s.addEvidenceBytesLocked(a, c, filename, data, true)
+	if err != nil {
+		return nil, "", err
+	}
+	return oldNames, ev.StoredName, nil
+}
+
+func (s *Service) removeEvidenceFile(assessmentID, storedName string) {
+	if s.dir == "" || !idRe.MatchString(assessmentID) || !validStoredName(storedName) {
+		return
+	}
+	_ = os.Remove(filepath.Join(s.dir, assessmentID, storedName))
 }
 
 func (s *Service) addEvidenceBytesLocked(a *Assessment, c *Case, filename string, data []byte, auto bool) (Evidence, error) {
@@ -558,7 +914,7 @@ func (s *Service) addEvidenceBytesLocked(a *Assessment, c *Case, filename string
 	if len(data) > maxEvidenceBytes {
 		return Evidence{}, &wifi.ValidationError{Field: "file", Message: fmt.Sprintf("evidence file exceeds the %d MiB limit", maxEvidenceBytes>>20)}
 	}
-	evID := randomID(4)
+	evID := randomID(6)
 	safe := sanitizeEvidenceName(filename)
 	stored := evID + "-" + safe
 	dir := filepath.Join(s.dir, a.ID)
@@ -612,11 +968,17 @@ func (s *Service) UploadEvidence(id, caseID, filename string, r io.Reader) (*Ass
 	if idx < 0 {
 		return nil, Evidence{}, notFound("case", caseID)
 	}
-	ev, err := s.addEvidenceBytesLocked(a, &a.Cases[idx], filename, data, false)
+	clone := cloneAssessment(a)
+	ev, err := s.addEvidenceBytesLocked(clone, &clone.Cases[idx], filename, data, false)
 	if err != nil {
 		return nil, Evidence{}, err
 	}
-	return cloneAssessment(a), ev, nil
+	if err := s.saveLocked(clone); err != nil {
+		s.removeEvidenceFile(clone.ID, ev.StoredName)
+		return nil, Evidence{}, err
+	}
+	s.items[id] = clone
+	return cloneAssessment(clone), ev, nil
 }
 
 // DeleteEvidence removes one evidence file.
@@ -627,19 +989,22 @@ func (s *Service) DeleteEvidence(id, evID string) (*Assessment, error) {
 	if !ok {
 		return nil, notFound("assessment", id)
 	}
-	for i := range a.Cases {
-		c := &a.Cases[i]
+	clone := cloneAssessment(a)
+	for i := range clone.Cases {
+		c := &clone.Cases[i]
 		for j, ev := range c.Evidence {
 			if ev.ID != evID {
 				continue
 			}
-			if ev.StoredName != "" && idRe.MatchString(a.ID) {
-				_ = os.Remove(filepath.Join(s.dir, a.ID, ev.StoredName))
-			}
 			c.Evidence = append(c.Evidence[:j], c.Evidence[j+1:]...)
 			c.UpdatedAt = time.Now()
-			a.UpdatedAt = c.UpdatedAt
-			return cloneAssessment(a), nil
+			clone.UpdatedAt = c.UpdatedAt
+			if err := s.saveLocked(clone); err != nil {
+				return nil, err
+			}
+			s.removeEvidenceFile(clone.ID, ev.StoredName)
+			s.items[id] = clone
+			return cloneAssessment(clone), nil
 		}
 	}
 	return nil, notFound("evidence", evID)
@@ -659,6 +1024,9 @@ func (s *Service) EvidencePath(id, evID string) (string, string, error) {
 	for i := range a.Cases {
 		for _, ev := range a.Cases[i].Evidence {
 			if ev.ID == evID {
+				if !validStoredName(ev.StoredName) {
+					return "", "", fmt.Errorf("evidence %q has an invalid stored file name", ev.Filename)
+				}
 				path := filepath.Join(s.dir, id, ev.StoredName)
 				if _, err := os.Stat(path); err != nil {
 					return "", "", fmt.Errorf("evidence file missing on disk: %w", err)
@@ -710,18 +1078,19 @@ func (s *Service) Export(id string) ([]byte, string, error) {
 	}, "", "  ")
 	files["00_meta/dut_info.json"] = dut
 
-	// Evidence files (skip missing files gracefully).
+	// Evidence files: every referenced file must exist on disk, and the
+	// evidence ID prefix prevents duplicate/sanitized names from overwriting.
 	for i := range clone.Cases {
 		c := &clone.Cases[i]
 		for _, ev := range c.Evidence {
-			if ev.StoredName == "" || !idRe.MatchString(clone.ID) {
-				continue
+			if !validStoredName(ev.StoredName) || !idRe.MatchString(clone.ID) {
+				return nil, "", fmt.Errorf("evidence %q (%s) has invalid stored file metadata", ev.Filename, ev.ID)
 			}
 			data, rerr := os.ReadFile(filepath.Join(s.dir, clone.ID, ev.StoredName))
 			if rerr != nil {
-				continue
+				return nil, "", fmt.Errorf("read evidence %q (%s): %w", ev.Filename, ev.ID, rerr)
 			}
-			files["02_evidence/"+c.ID+"/"+ev.Filename] = data
+			files["02_evidence/"+c.ID+"/"+ev.ID+"_"+ev.Filename] = data
 		}
 	}
 	// sha256sums over all files except the sums file itself.
@@ -789,10 +1158,7 @@ func RenderReport(a *Assessment) string {
 	fmt.Fprintf(&b, "\n## 3. 不符合项详情与整改建议\n\n")
 	anyIssue := false
 	for _, c := range a.Cases {
-		if len(c.Findings) == 0 && c.Status != "fail" && c.AutoResult == nil {
-			continue
-		}
-		if c.Status == "pass" && len(c.Findings) == 0 && c.AutoResult == nil {
+		if c.Status != "fail" && len(c.Findings) == 0 && c.Remediation == "" {
 			continue
 		}
 		anyIssue = true
@@ -817,6 +1183,42 @@ func RenderReport(a *Assessment) string {
 	if !anyIssue {
 		fmt.Fprintf(&b, "当前无不符合项或自动评估记录。\n\n")
 	}
+	hasChecklist := false
+	for _, c := range a.Cases {
+		if len(c.Checklist) > 0 {
+			hasChecklist = true
+			break
+		}
+	}
+	if hasChecklist {
+		fmt.Fprintf(&b, "### 人工核查清单\n\n")
+		for _, c := range a.Cases {
+			if len(c.Checklist) == 0 {
+				continue
+			}
+			checked := 0
+			for _, item := range c.Checklist {
+				if item.Checked {
+					checked++
+				}
+			}
+			fmt.Fprintf(&b, "#### %s %s（进度：%d/%d）\n\n", c.ID, mdEscape(c.Name), checked, len(c.Checklist))
+			for _, item := range c.Checklist {
+				mark := " "
+				state := "待核查"
+				if item.Checked {
+					mark = "x"
+					state = "已核查"
+				}
+				text := item.Text
+				if text == "" {
+					text = item.ID
+				}
+				fmt.Fprintf(&b, "- [%s] %s（%s）\n", mark, mdEscape(text), state)
+			}
+			fmt.Fprintln(&b)
+		}
+	}
 	fmt.Fprintf(&b, "## 4. 自动评估结果明细\n\n")
 	hasAuto := false
 	for _, c := range a.Cases {
@@ -838,10 +1240,12 @@ func RenderReport(a *Assessment) string {
 		fmt.Fprintf(&b, "尚未执行自动评估。\n\n")
 	}
 	fmt.Fprintf(&b, "## 5. 证据清单\n\n")
+	anyEvidence := false
 	for _, c := range a.Cases {
 		if len(c.Evidence) == 0 {
 			continue
 		}
+		anyEvidence = true
 		fmt.Fprintf(&b, "### %s %s\n\n", c.ID, mdEscape(c.Name))
 		fmt.Fprintf(&b, "| 证据文件 | 大小 | SHA-256 | 来源 | 上传/生成时间 |\n|---|---|---|---|---|\n")
 		for _, ev := range c.Evidence {
@@ -852,6 +1256,9 @@ func RenderReport(a *Assessment) string {
 			fmt.Fprintf(&b, "| %s | %d bytes | `%s` | %s | %s |\n", mdCell(ev.Filename), ev.SizeBytes, ev.SHA256, src, ev.UploadedAt.Format("2006-01-02 15:04:05"))
 		}
 		fmt.Fprintln(&b)
+	}
+	if !anyEvidence {
+		fmt.Fprintf(&b, "暂无证据\n\n")
 	}
 	fmt.Fprintf(&b, "## 6. 测试局限性与偏差说明\n\n%s\n\n", mdVal(a.Notes))
 	fmt.Fprintf(&b, "## 7. 签发栏\n\n")
@@ -902,6 +1309,7 @@ func randomID(nBytes int) string {
 }
 
 func sanitizeEvidenceName(name string) string {
+	name = strings.ReplaceAll(name, "\\", "/")
 	name = strings.TrimSpace(filepath.Base(name))
 	name = strings.ReplaceAll(name, "\\", "_")
 	ext := filepath.Ext(name)

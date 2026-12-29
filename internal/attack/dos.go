@@ -34,12 +34,12 @@ var DoSModes = []DoSMode{
 	{
 		ID: "deauth_flood", Name: "DeAuth / Disassoc 泛洪", Tool: "mdk4 d",
 		Description:  "持续向目标 AP 或指定客户端发送 DeAuth/Disassociation 帧，使其断网（可按 BSSID/客户端限定范围）。",
-		AcceptsBSSID: true, AcceptsClient: true, AcceptsSSID: true, AcceptsPPS: true,
+		AcceptsBSSID: true, AcceptsClient: true, AcceptsSSID: true, AcceptsPPS: true, AcceptsChannel: true,
 	},
 	{
 		ID: "auth_flood", Name: "Authentication 泛洪", Tool: "mdk4 a",
 		Description:  "向 AP 发送大量认证帧，占用关联表/状态机资源，测试 AP 对认证洪泛的抵抗能力。",
-		AcceptsBSSID: true, AcceptsPPS: true, DefaultPPS: 400,
+		AcceptsBSSID: true, AcceptsPPS: true, AcceptsChannel: true, DefaultPPS: 400,
 	},
 	{
 		ID: "beacon_flood", Name: "Beacon 泛洪（伪造热点）", Tool: "mdk4 b",
@@ -49,22 +49,22 @@ var DoSModes = []DoSMode{
 	{
 		ID: "probe_flood", Name: "Probe Request 泛洪", Tool: "mdk4 p",
 		Description:  "持续发送指定 SSID 的 Probe Request，测试 AP 对探测请求泛洪的响应能力。",
-		AcceptsBSSID: true, AcceptsSSID: true, RequiresSSID: true, AcceptsPPS: true, DefaultPPS: 400,
+		AcceptsBSSID: true, AcceptsSSID: true, RequiresSSID: true, AcceptsPPS: true, AcceptsChannel: true, DefaultPPS: 400,
 	},
 	{
 		ID: "eapol_start", Name: "EAPOL Start 泛洪", Tool: "mdk4 e",
 		Description:  "向 WPA AP 注入大量 EAPOL-Start 帧，制造大量虚假认证会话，消耗 AP 会话资源。",
-		AcceptsBSSID: true, RequiresBSSID: true, AcceptsPPS: true, DefaultPPS: 400,
+		AcceptsBSSID: true, RequiresBSSID: true, AcceptsPPS: true, AcceptsChannel: true, DefaultPPS: 400,
 	},
 	{
 		ID: "eapol_logoff", Name: "EAPOL Logoff 泛洪", Tool: "mdk4 e -l",
 		Description:  "注入伪造的 EAPOL-Logoff 帧，使 WPA 客户端被强制下线。",
-		AcceptsBSSID: true, RequiresBSSID: true, AcceptsPPS: true, DefaultPPS: 400,
+		AcceptsBSSID: true, RequiresBSSID: true, AcceptsPPS: true, AcceptsChannel: true, DefaultPPS: 400,
 	},
 	{
 		ID: "tkip_michael", Name: "TKIP Michael 计数器措施攻击", Tool: "mdk4 m -j",
 		Description:  "针对使用 TKIP 的 AP 触发 Michael 计数器措施，使 AP 停止转发约 60 秒（验证 TKIP 风险）。",
-		AcceptsBSSID: true, RequiresBSSID: true, AcceptsPPS: true, DefaultPPS: 400,
+		AcceptsBSSID: true, RequiresBSSID: true, AcceptsPPS: true, AcceptsChannel: true, DefaultPPS: 400,
 	},
 }
 
@@ -77,6 +77,7 @@ type DoSRequest struct {
 	SSID        string `json:"ssid,omitempty"`
 	PPS         int    `json:"pps,omitempty"`
 	Channel     int    `json:"channel,omitempty"`
+	Force       bool   `json:"force,omitempty"`
 	DurationSec int    `json:"duration_sec"`
 }
 
@@ -124,10 +125,11 @@ func (s *Service) StartDoS(ctx context.Context, req DoSRequest) (*job.Job, error
 	} else if mode.RequiresSSID {
 		return nil, &wifi.ValidationError{Field: "ssid", Message: "this mode requires an SSID"}
 	}
-	if req.Channel != 0 {
-		if !validChannel(req.Channel) {
-			return nil, &wifi.ValidationError{Field: "channel", Message: "unsupported Wi-Fi channel"}
-		}
+	if req.Channel < 0 || (req.Channel > 0 && !wifi.ValidChannel(req.Channel)) {
+		return nil, &wifi.ValidationError{Field: "channel", Message: "unsupported Wi-Fi channel"}
+	}
+	if err := wifi.RejectIfUplink(ctx, s.runner, req.Interface, req.Force); err != nil {
+		return nil, err
 	}
 	if req.PPS < 0 || req.PPS > 10000 {
 		return nil, &wifi.ValidationError{Field: "pps", Message: "pps must be between 0 and 10000"}
@@ -140,17 +142,33 @@ func (s *Service) StartDoS(ctx context.Context, req DoSRequest) (*job.Job, error
 		return nil, &wifi.ValidationError{Field: "duration_sec", Message: "duration_sec must be between 5 and 600"}
 	}
 	title := fmt.Sprintf("%s (%s, %ds)", mode.Name, req.Interface, duration)
-	spec := job.Spec{Timeout: time.Duration(duration) * time.Second, SuccessOnTimeout: true}
+	// The bounded flood window starts only after the monitor interface is
+	// ready: a setup failure or timeout must not be reported as a successful
+	// timeout-driven run by job.Manager.
+	spec := job.Spec{}
 	return s.jobs.Start(ctx, "dos", title, "", spec, func(runCtx context.Context, j *job.Job) (map[string]any, error) {
-		mon, err := wifi.AcquireMonitor(runCtx, s.runner, req.Interface)
+		setupCtx, setupCancel := context.WithTimeout(runCtx, 30*time.Second)
+		mon, err := wifi.AcquireMonitor(setupCtx, s.runner, req.Interface)
 		if err != nil {
+			setupCancel()
 			return nil, err
 		}
 		defer mon.Close()
+		if req.Channel > 0 {
+			if err := wifi.SetMonitorChannel(setupCtx, s.runner, mon.Name, req.Channel); err != nil {
+				j.Logf("[warn] set monitor channel %d: %v", req.Channel, err)
+			}
+		}
+		setupCancel()
+		if err := runCtx.Err(); err != nil {
+			return nil, err
+		}
+		floodCtx, floodCancel := context.WithTimeout(runCtx, time.Duration(duration)*time.Second)
+		defer floodCancel()
 		args := buildDoSMdk4Args(req, mon.Name)
 		j.Logf("$ %s", sysop.FormatCommand("mdk4", args...))
 		j.Logf("[*] %s (%s) — bounded test for %ds", mode.Name, mode.Tool, duration)
-		cmd := sysop.NewCommand(runCtx, []string{"TERM=dumb"}, "mdk4", args...)
+		cmd := sysop.NewCommand(floodCtx, []string{"TERM=dumb"}, "mdk4", args...)
 		cmd.Stdout = j
 		cmd.Stderr = j
 		waitErr := cmd.Run()
@@ -165,18 +183,20 @@ func (s *Service) StartDoS(ctx context.Context, req DoSRequest) (*job.Job, error
 			"client":            req.Client,
 			"ssid":              req.SSID,
 			"pps":               req.PPS,
+			"channel":           req.Channel,
 			"duration_sec":      duration,
 			"exit_code":         code,
 		}
 		if runCtx.Err() != nil {
+			return result, runCtx.Err()
+		}
+		if errors.Is(floodCtx.Err(), context.DeadlineExceeded) {
 			// Deadline is a successful completion for bounded tests; mdk4 is
 			// terminated by the context, so report a clean exit code.
-			if errors.Is(runCtx.Err(), context.DeadlineExceeded) {
-				j.SetExitCode(0)
-				result["exit_code"] = 0
-				result["terminated_by_timeout"] = true
-			}
-			return result, runCtx.Err()
+			j.SetExitCode(0)
+			result["exit_code"] = 0
+			result["terminated_by_timeout"] = true
+			return result, nil
 		}
 		if waitErr != nil {
 			if code != 0 && code != -1 {
@@ -206,6 +226,9 @@ func buildDoSMdk4Args(req DoSRequest, monInterface string) []string {
 		}
 		if req.Client != "" {
 			args = append(args, "-S", req.Client)
+		}
+		if req.Channel > 0 {
+			args = append(args, "-c", strconv.Itoa(req.Channel))
 		}
 		pps()
 	case "auth_flood":

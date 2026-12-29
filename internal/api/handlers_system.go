@@ -30,7 +30,28 @@ func (s *Server) handleSystem(w http.ResponseWriter, r *http.Request) {
 	if devices == nil {
 		devices = []wifi.USBAdapter{}
 	}
-	apStatus := s.ap.Status(ctx)
+	// Query the portal once and reuse its AP snapshot so an active captive
+	// portal does not fork hostapd_cli twice per /system request.
+	phish := s.portal.Status(ctx)
+	var apStatus wifi.APStatus
+	if phish.Running {
+		apStatus = wifi.APStatus{
+			Running: true,
+			State:   "running",
+			Clients: phish.Clients,
+			Since:   phish.StartedAt,
+		}
+		if phish.Config != nil {
+			apStatus.Config = &wifi.APConfigPublic{
+				Interface: phish.Config.Interface,
+				SSID:      phish.Config.SSID,
+				Channel:   phish.Config.Channel,
+				Band:      phish.Config.Band,
+			}
+		}
+	} else {
+		apStatus = s.ap.Status(ctx)
+	}
 	if apStatus.Clients == nil {
 		apStatus.Clients = []wifi.Client{}
 	}
@@ -42,7 +63,7 @@ func (s *Server) handleSystem(w http.ResponseWriter, r *http.Request) {
 		"usb_adapters":          devices,
 		"tools":                 tools,
 		"ap":                    apStatus,
-		"phishing":              s.portal.Status(ctx),
+		"phishing":              phish,
 	})
 }
 
@@ -81,6 +102,12 @@ func (s *Server) handleScan(w http.ResponseWriter, r *http.Request) {
 	if s.ap.Running() && s.ap.CurrentInterface() == req.Interface {
 		handleError(w, &wifi.ConflictError{Message: "interface is running as an access point; stop the hotspot before scanning"})
 		return
+	}
+	if phy, phyErr := wifi.ResolvePHY(r.Context(), s.runner, req.Interface); phyErr == nil && phy != "" {
+		if owner, ok := wifi.PHYOwner(phy); ok {
+			handleError(w, phyConflictError(req.Interface, phy, owner))
+			return
+		}
 	}
 	result, err := wifi.Scan(r.Context(), s.runner, s.probe, req.Interface)
 	if err != nil {

@@ -6,6 +6,7 @@ package attack
 import (
 	"context"
 	"fmt"
+	"os"
 	"os/exec"
 	"strconv"
 	"strings"
@@ -49,6 +50,8 @@ type DeauthRequest struct {
 	Client     string `json:"client,omitempty"`
 	Count      int    `json:"count"`
 	TimeoutSec int    `json:"timeout_sec"`
+	Channel    int    `json:"channel,omitempty"`
+	Force      bool   `json:"force,omitempty"`
 }
 
 // StartDeauth queues a deauth job. count=0 means continuous until timeout/stop.
@@ -70,6 +73,12 @@ func (s *Service) StartDeauth(ctx context.Context, req DeauthRequest) (*job.Job,
 	if req.Count < 0 || req.Count > 100000 {
 		return nil, &wifi.ValidationError{Field: "count", Message: "count must be between 0 (continuous) and 100000"}
 	}
+	if req.Channel < 0 || (req.Channel > 0 && !wifi.ValidChannel(req.Channel)) {
+		return nil, &wifi.ValidationError{Field: "channel", Message: "channel must be 1-14 or a supported 5 GHz channel"}
+	}
+	if err := wifi.RejectIfUplink(ctx, s.runner, req.Interface, req.Force); err != nil {
+		return nil, err
+	}
 	timeout := req.TimeoutSec
 	if timeout == 0 {
 		if req.Count == 0 {
@@ -89,14 +98,19 @@ func (s *Service) StartDeauth(ctx context.Context, req DeauthRequest) (*job.Job,
 			return nil, err
 		}
 		defer mon.Close()
-		_ = wifi.SetMonitorChannel(runCtx, s.runner, mon.Name, 0)
+		if req.Channel > 0 {
+			if err := wifi.SetMonitorChannel(runCtx, s.runner, mon.Name, req.Channel); err != nil {
+				j.Logf("[warn] set monitor channel %d: %v", req.Channel, err)
+			}
+		}
 		args := []string{"-0", strconv.Itoa(req.Count), "-a", bssid}
 		if client != "" {
 			args = append(args, "-c", client)
 		}
 		args = append(args, "-D", mon.Name)
 		j.Logf("$ %s", sysop.FormatCommand("aireplay-ng", args...))
-		cmd := sysop.NewCommand(runCtx, []string{"TERM=dumb"}, "aireplay-ng", args...)
+		cmd := sysop.NewManagedCommand("aireplay-ng", args...)
+		cmd.Env = append(os.Environ(), "TERM=dumb")
 		cmd.Stdout = j
 		cmd.Stderr = j
 		startErr := cmd.Start()
@@ -108,8 +122,9 @@ func (s *Service) StartDeauth(ctx context.Context, req DeauthRequest) (*job.Job,
 		var waitErr error
 		timedOut := false
 		if req.Count == 0 {
-			// Continuous flood: stop at timeout (or on cancel via CommandContext).
+			// Continuous flood: stop at timeout or when the job is canceled.
 			timer := newTimer(timeout)
+			defer timer.Stop()
 			select {
 			case waitErr = <-done:
 			case <-timer.C:
@@ -133,6 +148,7 @@ func (s *Service) StartDeauth(ctx context.Context, req DeauthRequest) (*job.Job,
 			}
 		} else {
 			timer := newTimer(timeout)
+			defer timer.Stop()
 			select {
 			case waitErr = <-done:
 			case <-timer.C:
@@ -165,6 +181,8 @@ func (s *Service) StartDeauth(ctx context.Context, req DeauthRequest) (*job.Job,
 			"client":            client,
 			"count":             req.Count,
 			"timeout_sec":       timeout,
+			"channel":           req.Channel,
+			"force":             req.Force,
 			"monitor_interface": mon.Name,
 			"timed_out":         timedOut,
 			"exit_code":         code,

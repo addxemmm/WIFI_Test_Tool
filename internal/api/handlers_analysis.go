@@ -30,7 +30,11 @@ func (s *Server) handlePcapUpload(w http.ResponseWriter, r *http.Request) {
 		handleError(w, &wifi.ValidationError{Field: "file", Message: "multipart/form-data with field 'file' is required"})
 		return
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, 80<<20)
+	maxUpload := s.cfg.MaxUpload
+	if maxUpload <= 0 {
+		maxUpload = 64 << 20
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, maxUpload+(16<<20))
 	mr, err := r.MultipartReader()
 	if err != nil {
 		handleError(w, &wifi.ValidationError{Field: "file", Message: "invalid multipart upload"})

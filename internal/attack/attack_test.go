@@ -182,8 +182,11 @@ func TestEAPOLMessagesAndHandshakeHelpers(t *testing.T) {
 	if !hasCompleteHandshake(msgs) {
 		t.Fatal("complete handshake not recognized")
 	}
-	if hasCompleteHandshake([]int{1, 2, 3}) {
-		t.Fatal("incomplete handshake recognized as complete")
+	if !hasCompleteHandshake([]int{1, 2}) || !hasCompleteHandshake([]int{2, 3}) || !hasCompleteHandshake([]int{1, 2, 3}) {
+		t.Fatal("crackable EAPOL pair not recognized as complete")
+	}
+	if hasCompleteHandshake([]int{1, 3}) || hasCompleteHandshake([]int{2}) || hasCompleteHandshake(nil) {
+		t.Fatal("non-crackable handshake recognized as complete")
 	}
 
 	csvPath := filepath.Join(t.TempDir(), "dump-01.csv")
@@ -209,6 +212,7 @@ func TestBuildDoSMdk4Args(t *testing.T) {
 		want string
 	}{
 		{DoSRequest{Mode: "deauth_flood", BSSID: "aa:bb:cc:dd:ee:ff", Client: "11:22:33:44:55:66", PPS: 100}, "wttmon0 d -B aa:bb:cc:dd:ee:ff -S 11:22:33:44:55:66 -s 100"},
+		{DoSRequest{Mode: "deauth_flood", BSSID: "aa:bb:cc:dd:ee:ff", Channel: 6, PPS: 100}, "wttmon0 d -B aa:bb:cc:dd:ee:ff -c 6 -s 100"},
 		{DoSRequest{Mode: "auth_flood", BSSID: "aa:bb:cc:dd:ee:ff"}, "wttmon0 a -a aa:bb:cc:dd:ee:ff -m"},
 		{DoSRequest{Mode: "beacon_flood", SSID: "FreeWiFi", Channel: 6, PPS: 50}, "wttmon0 b -n FreeWiFi -c 6 -s 50"},
 		{DoSRequest{Mode: "probe_flood", SSID: "Corp", BSSID: "aa:bb:cc:dd:ee:ff", PPS: 300}, "wttmon0 p -e Corp -t aa:bb:cc:dd:ee:ff -s 300"},

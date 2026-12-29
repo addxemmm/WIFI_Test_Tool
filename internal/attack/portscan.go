@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/addxemmm/wifi-test-tool/internal/wifi"
@@ -54,9 +55,18 @@ type PortScanResult struct {
 	MissingBaseline  []int         `json:"missing_baseline_ports,omitempty"`
 	Findings         []PortFinding `json:"findings"`
 	Risk             string        `json:"risk"` // pass | warn | fail
+	TimedOut         bool          `json:"timed_out,omitempty"`
 }
 
 const maxScanPorts = 2048
+
+// portScanTimeout bounds one scan; tests may shorten it.
+var portScanTimeout = 60 * time.Second
+
+// portDial opens one TCP connect probe; tests may substitute it.
+var portDial = func(ctx context.Context, network, addr string, timeout time.Duration) (net.Conn, error) {
+	return (&net.Dialer{Timeout: timeout}).DialContext(ctx, network, addr)
+}
 
 var top20Ports = []int{21, 22, 23, 25, 53, 80, 110, 111, 135, 139, 143, 443, 445, 993, 995, 1433, 1521, 1723, 3306, 3389}
 
@@ -67,7 +77,7 @@ var top100Ports = []int{
 	1755, 1900, 2000, 2001, 2049, 2121, 2717, 3000, 3128, 3306, 3389, 3986, 4899, 5000, 5009,
 	5051, 5060, 5101, 5190, 5357, 5432, 5631, 5666, 5800, 5900, 6000, 6001, 6646, 7070, 8000,
 	8008, 8009, 8080, 8081, 8443, 8888, 9100, 9999, 10000, 32768, 49152, 49153, 49154, 49155,
-	49156, 49157,
+	49156, 49157, 2375, 5555, 6379, 7547,
 }
 
 var serviceNames = map[int]string{
@@ -194,16 +204,50 @@ func EvaluatePortScan(result PortScanResult, baseline []int) PortScanResult {
 			}
 		}
 	}
+	if result.TimedOut {
+		result.Findings = append(result.Findings, PortFinding{
+			Severity:       "medium",
+			Title:          "端口扫描超时未完成",
+			Detail:         fmt.Sprintf("扫描超时前仅完成 %d 个端口，结果可能遗漏开放端口，不能作为合规通过依据。", result.ScannedPorts),
+			Recommendation: "缩小端口范围或提高单端口超时后重新完整扫描。",
+		})
+	}
 	if result.Risk == "pass" && len(result.Findings) > 0 {
 		result.Risk = "warn"
 	}
 	return result
 }
 
+// HighRiskPorts returns the sorted list of ports tracked by the high-risk
+// service table so callers can ensure they are always scanned.
+func HighRiskPorts() []int {
+	out := make([]int, 0, len(highRiskPorts))
+	for p := range highRiskPorts {
+		out = append(out, p)
+	}
+	sort.Ints(out)
+	return out
+}
+
 // ServiceName returns a well-known service label for a TCP port.
 func ServiceName(port int) string { return serviceNames[port] }
 
 var targetRe = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9.-]{0,251}[A-Za-z0-9])?$`)
+
+func unionPorts(base, extra []int) []int {
+	seen := make(map[int]bool, len(base)+len(extra))
+	out := make([]int, 0, len(base)+len(extra))
+	for _, list := range [][]int{base, extra} {
+		for _, p := range list {
+			if p >= 1 && p <= 65535 && !seen[p] {
+				seen[p] = true
+				out = append(out, p)
+			}
+		}
+	}
+	sort.Ints(out)
+	return out
+}
 
 // ParsePortSpec parses expressions like "22,80,8000-8010".
 func ParsePortSpec(spec string) ([]int, error) {
@@ -263,10 +307,24 @@ func PortsForPreset(preset, custom string) ([]int, error) {
 	case "top100":
 		return append([]int(nil), top100Ports...), nil
 	case "top1000":
-		ports := make([]int, 0, 1024)
-		for p := 1; p <= 1024; p++ {
-			ports = append(ports, p)
+		seen := make(map[int]bool, 1100)
+		ports := make([]int, 0, 1100)
+		add := func(p int) {
+			if p >= 1 && p <= 65535 && !seen[p] {
+				seen[p] = true
+				ports = append(ports, p)
+			}
 		}
+		for p := 1; p <= 1024; p++ {
+			add(p)
+		}
+		for _, p := range top100Ports {
+			add(p)
+		}
+		for p := range highRiskPorts {
+			add(p)
+		}
+		sort.Ints(ports)
 		return ports, nil
 	case "custom":
 		return ParsePortSpec(custom)
@@ -278,7 +336,7 @@ func PortsForPreset(preset, custom string) ([]int, error) {
 // PortScan performs a concurrent TCP connect scan of one host.
 func (s *Service) PortScan(ctx context.Context, req PortScanRequest) (PortScanResult, error) {
 	result := PortScanResult{Target: strings.TrimSpace(req.Target), OpenPorts: []PortResult{}}
-	if result.Target == "" || !targetRe.MatchString(result.Target) {
+	if result.Target == "" || (net.ParseIP(result.Target) == nil && !targetRe.MatchString(result.Target)) {
 		return result, &wifi.ValidationError{Field: "target", Message: "invalid target IP or hostname"}
 	}
 	if len(req.BaselinePorts) > maxScanPorts {
@@ -292,6 +350,10 @@ func (s *Service) PortScan(ctx context.Context, req PortScanRequest) (PortScanRe
 	ports, err := PortsForPreset(req.Preset, req.Ports)
 	if err != nil {
 		return result, err
+	}
+	ports = unionPorts(ports, req.BaselinePorts)
+	if len(ports) > maxScanPorts {
+		return result, &wifi.ValidationError{Field: "ports", Message: fmt.Sprintf("combined port set exceeds the %d-port scan limit", maxScanPorts)}
 	}
 	result.Preset = strings.ToLower(strings.TrimSpace(req.Preset))
 	if result.Preset == "" {
@@ -329,7 +391,7 @@ func (s *Service) PortScan(ctx context.Context, req PortScanRequest) (PortScanRe
 	}
 	result.Resolved = ip.String()
 
-	scanCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
+	scanCtx, cancel := context.WithTimeout(ctx, portScanTimeout)
 	defer cancel()
 	start := time.Now()
 	workers := 256
@@ -338,21 +400,28 @@ func (s *Service) PortScan(ctx context.Context, req PortScanRequest) (PortScanRe
 	}
 	portCh := make(chan int)
 	var mu sync.Mutex
+	var scanned atomic.Int64
 	var wg sync.WaitGroup
 	for range workers {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			dialer := &net.Dialer{Timeout: perPort}
 			for port := range portCh {
 				if scanCtx.Err() != nil {
 					continue
 				}
 				t0 := time.Now()
-				conn, dialErr := dialer.DialContext(scanCtx, "tcp", net.JoinHostPort(result.Resolved, strconv.Itoa(port)))
+				conn, dialErr := portDial(scanCtx, "tcp", net.JoinHostPort(result.Resolved, strconv.Itoa(port)), perPort)
 				if dialErr != nil {
+					// A dial aborted by the scan timeout never completed and
+					// must not be counted as a scanned port.
+					if scanCtx.Err() != nil {
+						continue
+					}
+					scanned.Add(1)
 					continue
 				}
+				scanned.Add(1)
 				_ = conn.Close()
 				pr := PortResult{Port: port, Service: ServiceName(port), LatencyMs: time.Since(t0).Milliseconds()}
 				mu.Lock()
@@ -361,11 +430,13 @@ func (s *Service) PortScan(ctx context.Context, req PortScanRequest) (PortScanRe
 			}
 		}()
 	}
+produce:
 	for _, p := range ports {
-		if scanCtx.Err() != nil {
-			break
+		select {
+		case portCh <- p:
+		case <-scanCtx.Done():
+			break produce
 		}
-		portCh <- p
 	}
 	close(portCh)
 	wg.Wait()
@@ -373,7 +444,10 @@ func (s *Service) PortScan(ctx context.Context, req PortScanRequest) (PortScanRe
 		return result, ctx.Err()
 	}
 	sort.Slice(result.OpenPorts, func(i, j int) bool { return result.OpenPorts[i].Port < result.OpenPorts[j].Port })
-	result.ScannedPorts = len(ports)
+	result.ScannedPorts = int(scanned.Load())
+	if scanCtx.Err() != nil {
+		result.TimedOut = true
+	}
 	result.DurationMs = time.Since(start).Milliseconds()
 	result = EvaluatePortScan(result, req.BaselinePorts)
 	return result, nil

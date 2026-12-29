@@ -62,7 +62,7 @@ func TestGenerateExpandedWordlist(t *testing.T) {
 	if err := os.WriteFile(basePath, []byte("# comment\npassword\n\n12345678\npassword\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	n, err := GenerateExpandedWordlist(basePath, outPath, 50000)
+	n, err := GenerateExpandedWordlist(context.Background(), basePath, outPath, 50000)
 	if err != nil {
 		t.Fatalf("generate: %v", err)
 	}
@@ -185,7 +185,7 @@ func TestAnalyzeCaptureWithFakeRunner(t *testing.T) {
 		switch {
 		case strings.Contains(joined, "-e frame.protocols"):
 			return sysop.Result{Stdout: "eth:ethertype:ip:tcp:http\t120\neth:ethertype:ip:udp:dns\t80\neth:ethertype:ip:tcp:tls\t200\n"}, nil
-		case strings.Contains(joined, "tls.handshake.type == 1"):
+		case strings.Contains(joined, "tls.handshake.type == 2"):
 			return sysop.Result{Stdout: "2\t0x0303\t0x0304\t0x1301\n"}, nil
 		case strings.Contains(joined, "http.request"):
 			return sysop.Result{Stdout: "1700000000\t10.0.0.2\t50000\t10.0.0.1\t80\tGET\texample.com\t/login\n"}, nil

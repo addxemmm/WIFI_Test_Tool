@@ -48,8 +48,9 @@ var WiFiStackCVEs = []CVEReference{
 		"升级 wpa_supplicant/hostapd 至 2.10+ 并升级内核/驱动补丁。", true},
 }
 
-var kernelVersionRe = regexp.MustCompile(`(\d+)\.(\d+)(?:\.(\d+))?`)
-var wpaVersionRe = regexp.MustCompile(`(\d+)\.(\d+)`)
+var kernelVersionRe = regexp.MustCompile(`(?i)(?:^|[^0-9a-z]|v)(\d{1,2})\.(\d{1,3})(?:\.(\d{1,3}))?`)
+var wpaVersionRe = regexp.MustCompile(`(?i)(?:^|[^0-9a-z]|v)(\d{1,2})\.(\d{1,3})`)
+var preReleaseRe = regexp.MustCompile(`(?i)(?:^|[-._])(alpha|beta|rc|devel|dev|pre)\d*(?:$|[^a-z])`)
 
 type versionStatus struct {
 	Status string // fixed | vulnerable | unknown
@@ -71,7 +72,13 @@ func evalKernelVersion(v string) versionStatus {
 	if m[3] != "" {
 		patch, _ = strconv.Atoi(m[3])
 	}
-	const ref = "上游修复版本参考：5.12.13 / 5.10.42 / 5.4.124 / 4.19.194 / 4.14.236 / 4.9.273 / 4.4.273"
+	if major < 2 || major > 9 {
+		return versionStatus{"unknown", "内核版本号不合理（拒绝日期等非版本字符串）: " + v}
+	}
+	if preReleaseRe.MatchString(v) {
+		return versionStatus{"unknown", fmt.Sprintf("内核 %d.%d.%d 为预发布/开发版本，需人工确认补丁状态", major, minor, patch)}
+	}
+	const ref = "上游修复版本参考：5.12.13 / 5.11.22 / 5.10.42 / 5.4.124 / 4.19.194 / 4.14.236 / 4.9.273 / 4.4.273"
 	switch {
 	case major > 5 || (major == 5 && minor > 12):
 		return versionStatus{"fixed", fmt.Sprintf("内核 %d.%d.%d 高于协议栈修复基线（%s）", major, minor, patch, ref)}
@@ -80,6 +87,11 @@ func evalKernelVersion(v string) versionStatus {
 			return versionStatus{"fixed", fmt.Sprintf("内核 %d.%d.%d 已包含上游修复", major, minor, patch)}
 		}
 		return versionStatus{"vulnerable", fmt.Sprintf("内核 %d.%d.%d 低于 5.12.13 修复版本", major, minor, patch)}
+	case major == 5 && minor == 11:
+		if patch >= 22 {
+			return versionStatus{"fixed", fmt.Sprintf("内核 %d.%d.%d 已包含上游修复（FragAttacks 修复版本 5.11.22）", major, minor, patch)}
+		}
+		return versionStatus{"vulnerable", fmt.Sprintf("内核 %d.%d.%d 低于 5.11.22 修复版本", major, minor, patch)}
 	case major == 5 && minor == 10:
 		if patch >= 42 {
 			return versionStatus{"fixed", fmt.Sprintf("内核 %d.%d.%d 已包含上游修复", major, minor, patch)}
@@ -128,6 +140,12 @@ func evalWPAVersion(name, v string) versionStatus {
 	}
 	major, _ := strconv.Atoi(m[1])
 	minor, _ := strconv.Atoi(m[2])
+	if major > 3 {
+		return versionStatus{"unknown", "版本号不合理（拒绝日期等非版本字符串）: " + v}
+	}
+	if preReleaseRe.MatchString(v) {
+		return versionStatus{"unknown", fmt.Sprintf("%s %d.%d 为预发布/开发版本，需人工确认补丁状态", name, major, minor)}
+	}
 	if major > 2 || (major == 2 && minor >= 10) {
 		return versionStatus{"fixed", fmt.Sprintf("%s %d.%d 已包含修复（>=2.10）", name, major, minor)}
 	}
@@ -143,6 +161,7 @@ type CVEBaselineAuditResult struct {
 	Items           []AutoDetail `json:"items"`
 	Vulnerable      []string     `json:"vulnerable"`
 	Unknown         []string     `json:"unknown"`
+	Waived          []string     `json:"waived,omitempty"`
 	Summary         string       `json:"summary"`
 	SuggestedStatus string       `json:"suggested_status"`
 	SuggestedRisk   string       `json:"suggested_risk"`
@@ -163,34 +182,61 @@ func AuditCVEBaseline(req AutoRequest) CVEBaselineAuditResult {
 	wpaOK := ws.Status == "fixed"
 	hostapdBad := hs.Status == "vulnerable"
 	wpaBad := ws.Status == "vulnerable"
+	mode := strings.ToUpper(strings.TrimSpace(req.Mode))
+	needHostapd, needWpa := true, true
+	switch mode {
+	case "AP":
+		needWpa = false
+	case "STA":
+		needHostapd = false
+	}
 
 	for _, cve := range WiFiStackCVEs {
 		status := "unknown"
 		detail := cve.Description + " " + cve.FixReference
-		if ks.Status == "vulnerable" {
-			status = "vulnerable"
-			detail += "；内核版本：" + ks.Note
-		}
 		if cve.AffectsHostapd {
-			if hostapdBad || wpaBad {
+			kernelBad := ks.Status == "vulnerable"
+			kernelOK := ks.Status == "fixed"
+			daemonBad := (needHostapd && hostapdBad) || (needWpa && wpaBad)
+			daemonOK := (!needHostapd || hostapdOK) && (!needWpa || wpaOK)
+			switch {
+			case kernelBad || daemonBad:
 				status = "vulnerable"
-				if hostapdBad {
+				if kernelBad {
+					detail += "；内核版本：" + ks.Note
+				}
+				if needHostapd && hostapdBad {
 					detail += "；" + hs.Note
 				}
-				if wpaBad {
+				if needWpa && wpaBad {
 					detail += "；" + ws.Note
 				}
-			} else if status != "vulnerable" {
-				if hostapdOK || wpaOK {
-					status = "fixed"
-					detail += "；用户态组件版本满足 >=2.10"
-				} else {
-					status = "unknown"
-					detail += "；未提供或无法判定 hostapd/wpa_supplicant 版本"
+			case kernelOK && daemonOK:
+				status = "fixed"
+				detail += "；内核与用户态组件版本满足修复阈值"
+				if needHostapd {
+					detail += "；" + hs.Note
+				}
+				if needWpa {
+					detail += "；" + ws.Note
+				}
+			default:
+				status = "unknown"
+				if !kernelOK {
+					detail += "；" + ks.Note
+				}
+				if needHostapd && !hostapdOK {
+					detail += "；" + hs.Note
+				}
+				if needWpa && !wpaOK {
+					detail += "；" + ws.Note
 				}
 			}
-		} else if status != "vulnerable" {
+		} else {
 			switch ks.Status {
+			case "vulnerable":
+				status = "vulnerable"
+				detail += "；内核版本：" + ks.Note
 			case "fixed":
 				status = "fixed"
 				detail += "；" + ks.Note
@@ -199,6 +245,10 @@ func AuditCVEBaseline(req AutoRequest) CVEBaselineAuditResult {
 				detail += "；" + ks.Note
 			}
 		}
+		if req.VendorProof && status != "fixed" {
+			status = "waived"
+			detail += "；已提供厂商补丁/豁免证明，按回移/豁免处理（waived），建议复核证明文件"
+		}
 		stLabel := "unknown"
 		switch status {
 		case "fixed":
@@ -206,6 +256,9 @@ func AuditCVEBaseline(req AutoRequest) CVEBaselineAuditResult {
 		case "vulnerable":
 			stLabel = "fail"
 			res.Vulnerable = append(res.Vulnerable, cve.ID)
+		case "waived":
+			stLabel = "warn"
+			res.Waived = append(res.Waived, cve.ID)
 		default:
 			res.Unknown = append(res.Unknown, cve.ID)
 		}
@@ -247,7 +300,11 @@ func AuditCVEBaseline(req AutoRequest) CVEBaselineAuditResult {
 	} else if req.VendorProof {
 		res.SuggestedStatus = "pass"
 		res.SuggestedRisk = "low"
-		res.Summary = "9 个 Wi-Fi 协议栈 CVE 版本基线均满足修复阈值，且已提供厂商补丁/豁免证明。"
+		if len(res.Waived) > 0 {
+			res.Summary = fmt.Sprintf("%d 个 CVE 版本基线未完全覆盖，但已提供厂商补丁/豁免证明并按回移/豁免处理：%s。", len(res.Waived), strings.Join(res.Waived, ", "))
+		} else {
+			res.Summary = "9 个 Wi-Fi 协议栈 CVE 版本基线均满足修复阈值，且已提供厂商补丁/豁免证明。"
+		}
 	} else {
 		res.SuggestedStatus = "pending"
 		res.SuggestedRisk = "medium"

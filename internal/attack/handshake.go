@@ -3,12 +3,14 @@ package attack
 import (
 	"context"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/addxemmm/wifi-test-tool/internal/job"
@@ -24,6 +26,7 @@ type HandshakeRequest struct {
 	Client     string `json:"client,omitempty"`
 	TimeoutSec int    `json:"timeout_sec"`
 	AutoDeauth bool   `json:"auto_deauth"`
+	Force      bool   `json:"force,omitempty"`
 }
 
 // CaptureFile describes a stored pcap in the captures directory.
@@ -52,8 +55,11 @@ func (s *Service) StartHandshake(ctx context.Context, req HandshakeRequest) (*jo
 			return nil, &wifi.ValidationError{Field: "client", Message: "invalid client MAC address"}
 		}
 	}
-	if !validChannel(req.Channel) {
+	if !wifi.ValidChannel(req.Channel) {
 		return nil, &wifi.ValidationError{Field: "channel", Message: "channel must be 1-14 or a supported 5 GHz channel"}
+	}
+	if err := wifi.RejectIfUplink(ctx, s.runner, req.Interface, req.Force); err != nil {
+		return nil, err
 	}
 	timeout := req.TimeoutSec
 	if timeout == 0 {
@@ -68,17 +74,13 @@ func (s *Service) StartHandshake(ctx context.Context, req HandshakeRequest) (*jo
 	}), nil
 }
 
-func validChannel(ch int) bool {
-	return (ch >= 1 && ch <= 14) || wifi.Valid5GHzChannels[ch]
-}
-
 func (s *Service) runHandshake(runCtx context.Context, j *job.Job, req HandshakeRequest, bssid, client string, timeout int) (map[string]any, error) {
 	if err := os.MkdirAll(s.cfg.CapturesDir, 0o755); err != nil {
 		return nil, fmt.Errorf("create captures dir: %w", err)
 	}
 	start := time.Now()
 	safe := strings.ReplaceAll(bssid, ":", "")
-	prefix := filepath.Join(s.cfg.CapturesDir, fmt.Sprintf("hs-%s-%s", safe, start.Format("20060102-150405")))
+	prefix := filepath.Join(s.cfg.CapturesDir, fmt.Sprintf("hs-%s-%s-%s", safe, start.Format("20060102-150405"), captureSuffix(j)))
 	capPath := prefix + "-01.cap"
 	baseResult := map[string]any{
 		"interface": req.Interface,
@@ -96,11 +98,15 @@ func (s *Service) runHandshake(runCtx context.Context, j *job.Job, req Handshake
 	defer mon.Close()
 	_ = wifi.SetMonitorChannel(runCtx, s.runner, mon.Name, req.Channel)
 
-	args := []string{"--bssid", bssid, "--channel", strconv.Itoa(req.Channel), "-w", prefix, mon.Name}
+	args := []string{"--bssid", bssid, "--channel", strconv.Itoa(req.Channel), "--output-format", "pcap,csv", "-w", prefix, mon.Name}
 	j.Logf("$ %s", sysop.FormatCommand("airodump-ng", args...))
-	cmd := sysop.NewCommand(runCtx, []string{"TERM=dumb"}, "airodump-ng", args...)
-	cmd.Stdout = j
-	cmd.Stderr = j
+	watcher := newHandshakeWatcher()
+	out := io.MultiWriter(j, watcher)
+	cmd := sysop.NewManagedCommand("airodump-ng", args...)
+	cmd.Env = append(os.Environ(), "TERM=dumb")
+	cmd.Stdout = out
+	cmd.Stderr = out
+	defer cleanupAirodumpAux(prefix)
 	if err := cmd.Start(); err != nil {
 		return nil, fmt.Errorf("start airodump-ng: %w", err)
 	}
@@ -152,7 +158,7 @@ loop:
 					}
 				}
 			}
-			if strings.Contains(j.LogString(), "WPA handshake:") {
+			if watcher.Seen() {
 				complete = true
 				break loop
 			}
@@ -196,7 +202,7 @@ loop:
 			}
 		}
 	}
-	if strings.Contains(j.LogString(), "WPA handshake:") {
+	if watcher.Seen() {
 		complete = true
 	}
 
@@ -209,12 +215,10 @@ loop:
 		if tail := sysop.TailLines(j.LogString(), 4); tail != "" {
 			msg += " — " + tail
 		}
-		cleanupAirodumpAux(prefix)
 		os.Remove(capPath)
 		return baseResult, fmt.Errorf("%s", msg)
 	}
 
-	cleanupAirodumpAux(prefix)
 	var size int64
 	if info, statErr := os.Stat(capPath); statErr == nil {
 		size = info.Size()
@@ -238,6 +242,44 @@ loop:
 		baseResult["capture"] = ""
 	}
 	return baseResult, nil
+}
+
+// handshakeWatcher keeps a short rolling tail of airodump-ng output so the
+// "WPA handshake:" marker is still detected after the job log truncates.
+type handshakeWatcher struct {
+	mu   sync.Mutex
+	buf  string
+	seen bool
+}
+
+func newHandshakeWatcher() *handshakeWatcher {
+	return &handshakeWatcher{}
+}
+
+func (w *handshakeWatcher) Write(p []byte) (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if !w.seen {
+		w.buf += string(p)
+		if len(w.buf) > 8192 {
+			w.buf = w.buf[len(w.buf)-8192:]
+		}
+		// Strip ANSI escapes before matching; keeping the strip on the rolling
+		// buffer also handles sequences split across write chunks.
+		if strings.ContainsRune(w.buf, '\x1b') {
+			w.buf = ansiSeqRe.ReplaceAllString(w.buf, "")
+		}
+		if strings.Contains(w.buf, "WPA handshake:") {
+			w.seen = true
+		}
+	}
+	return len(p), nil
+}
+
+func (w *handshakeWatcher) Seen() bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.seen
 }
 
 func cleanupAirodumpAux(prefix string) {
@@ -280,22 +322,20 @@ func EAPOLMessages(ctx context.Context, runner sysop.Runner, capPath string) ([]
 	return out, nil
 }
 
+// hasCompleteHandshake reports whether the observed EAPOL message numbers are
+// sufficient for aircrack-ng to verify a passphrase: the full {1,2,3,4} set
+// or any crackable AP/STA pair ({1,2} or {2,3}).
 func hasCompleteHandshake(msgs []int) bool {
-	if len(msgs) < 4 {
-		return false
-	}
-	want := map[int]bool{1: false, 2: false, 3: false, 4: false}
+	seen := map[int]bool{}
 	for _, m := range msgs {
-		if _, ok := want[m]; ok {
-			want[m] = true
+		if m >= 1 && m <= 4 {
+			seen[m] = true
 		}
 	}
-	for _, seen := range want {
-		if !seen {
-			return false
-		}
+	if seen[1] && seen[2] && seen[3] && seen[4] {
+		return true
 	}
-	return true
+	return (seen[1] && seen[2]) || (seen[2] && seen[3])
 }
 
 // firstClientFromCSV extracts an associated station MAC for bssid from an
@@ -371,7 +411,7 @@ func (s *Service) CapturePath(name string) (string, error) {
 	path := filepath.Join(s.cfg.CapturesDir, name)
 	info, err := os.Stat(path)
 	if err != nil || info.IsDir() {
-		return "", &wifi.ValidationError{Field: "capture", Message: "capture file not found"}
+		return "", fmt.Errorf("capture %q not found: %w", name, os.ErrNotExist)
 	}
 	return path, nil
 }
