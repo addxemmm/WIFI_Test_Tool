@@ -24,7 +24,7 @@ WiFi Test Tool 是面向授权的无线安全测试、设备验证与合规评�
 
 - 本工具以单一 Docker 容器交付，运行在专用 Linux 测试主机上，需要 `network_mode: host`、`privileged: true` 与 `/dev/bus/usb` 访问权限，以操作无线接口、热点与抓包工具。
 - 容器与宿主机共享内核，不修改或替换宿主机内核与无线驱动；无线能力取决于宿主机原生驱动支持。
-- 服务默认无登录鉴权，直接监听 `0.0.0.0:18080`。请部署在隔离实验室内网；如需在共享内网或跨网使用，请设置可选环境变量 `WIFI_API_TOKEN`（启用 `Authorization: Bearer <token>` 或 `X-API-Key: <token>` 校验，`/api/v1/health` 豁免），并置于带认证与访问控制的反向代理与防火墙之后。
+- 服务默认无登录鉴权，直接监听 `0.0.0.0:18080`。请部署在隔离实验室内网；如需在共享内网或跨网使用，请设置可选环境变量 `WIFI_API_TOKEN`（启用 `Authorization: Bearer <token>` 或 `X-API-Key: <token>` 校验，`/api/v1/health` 豁免，详见 [docs/CONFIGURATION.md](docs/CONFIGURATION.md)），并置于带认证与访问控制的反向代理与防火墙之后。
 - 热点/钓鱼启动时通过 `iptables -I INPUT 1`（及尽力而为的 `ip6tables -I INPUT 1`）隔离接入客户端对控制台端口的访问；默认路由上行接口受保护，需显式 `force=true` 才允许占用。
 - 合规评估元数据（`<id>/assessment.json`）及证据、抓包、上传字典保存在 `/data` 卷并在重启时自动恢复；任务历史、热点/钓鱼会话与钓鱼提交保存在进程内存（钓鱼提交最多 200 条），重启即清空。请自行管理数据卷访问权限、备份与保留周期。
 
@@ -41,7 +41,7 @@ WiFi Test Tool 是面向授权的无线安全测试、设备验证与合规评�
 
 请**不要**在公开 Issue 中披露可利用漏洞细节。请通过以下渠道报告：
 
-1. GitHub 仓库的私密漏洞报告（Security Advisories，推荐）；
+1. GitHub 仓库的私密漏洞报告（[Security Advisories](https://github.com/addxemmm/WIFI_Test_Tool/security/advisories/new)，推荐）；
 2. 或通过仓库维护者（[@addxemmm](https://github.com/addxemmm)）私下联系。
 
 报告时请尽量包含：受影响版本/commit、复现步骤、影响说明与最小 PoC（如适用）。维护者将在确认后评估修复与披露安排。

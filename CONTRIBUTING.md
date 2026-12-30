@@ -16,7 +16,8 @@
 4. 提交前运行：
 
 ```bash
-make check        # gofmt 检查 + go vet + go test + 前端构建
+make check        # gofmt 检查 + go vet + go test -race + 前端构建
+make install      # 一键 Docker Compose 安装部署与冒烟验证
 make docker       # 如修改了 Dockerfile/Compose/entrypoint/依赖，验证镜像构建
 bash scripts/smoke.sh http://127.0.0.1:18080   # 如在本地运行了服务
 ```
@@ -29,15 +30,15 @@ bash scripts/smoke.sh http://127.0.0.1:18080   # 如在本地运行了服务
 
 - 使用 `gofmt`；遵循标准 Go 风格与现有包结构。
 - 外部命令只能通过参数数组调用，禁止 shell 拼接。
-- 请求参数校验失败返回 `*wifi.ValidationError`；资源不存在包装 `os.ErrNotExist`；业务冲突返回明确错误。
+- 请求参数校验失败返回 `*wifi.ValidationError`（HTTP 400）；资源不存在包装 `os.ErrNotExist`（HTTP 404）；资源/射频冲突返回 `*wifi.ConflictError`（HTTP 409）；环境不支持返回 `*wifi.UnsupportedError`（HTTP 501）。
 - 长耗时任务通过 `job.Manager` 异步启动，正确处理 `runCtx` 取消与 `defer` 清理（临时接口、临时文件）。
-- 单元测试使用 `internal/testutil.FakeRunner` 模拟外部工具，不依赖真实无线硬件或网络。
+- 单元测试使用 `internal/testutil.FakeRunner` 模拟外部工具，`internal/webui` 使用 `testing/fstest.MapFS`，均不依赖真实无线硬件、网络或预构建产物。
 - 新增接口时同步更新 `docs/API.md` 与对应 API 测试。
 
 ### 前端（Vue 3）
 
-- 使用 `<script setup>`、Composition API 与 `web/src/api.js` 统一 API 封装。
-- 新页面须在 `web/src/router.js` 注册 `meta.title`、`meta.group`、`meta.icon`。
+- 使用 `<script setup>`、Composition API、`web/src/store.js` 共享状态库与 `web/src/api.js` 统一 API 封装。
+- 新页面须在 `web/src/router.js` 注册 `meta.title`、`meta.group`、`meta.icon`（对应 `AppIcon.vue` 图标名，同步纳入 `CommandPalette.vue`）。
 - 文案使用 `L('中文', 'English')` 保持双语；沿用 `web/src/styles.css` 的颜色变量与组件类，并检查浅色/深色主题。
 - 提交前执行 `npm run build`。
 

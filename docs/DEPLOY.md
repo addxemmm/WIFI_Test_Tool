@@ -1,5 +1,19 @@
 # 部署与运维
 
+> [项目主页](../README.md) · [文档索引](README.md) · [安全策略](../SECURITY.md)
+
+## 目录
+
+- [1. 环境要求](#1-环境要求)
+- [2. 网卡与模式切换](#2-网卡与模式切换)
+- [3. 构建与启动](#3-构建与启动)
+- [4. 验证](#4-验证)
+- [5. 远程发布（deploy_to_remote.py）](#5-远程发布deploy_to_remotepy)
+- [6. systemd 自启动（可选）](#6-systemd-自启动可选)
+- [7. 升级、回滚与数据备份](#7-升级回滚与数据备份)
+- [8. 常用运维命令](#8-常用运维命令)
+- [9. 故障排查](#9-故障排查)
+
 ## 1. 环境要求
 
 - **主机**：x86_64 Linux（建议 Ubuntu 22.04/24.04），已安装 Docker 24+ 与 Docker Compose v2。
@@ -77,7 +91,7 @@ Compose 运行参数：
 ```bash
 make install     # 调用 scripts/install.sh 一键安装启动
 make docker      # 构建镜像（透传 .env）
-make up          # 构建并启动（docker compose up -d --build）
+make up          # 构建并启动（make docker + docker compose up -d）
 make down        # 停止并移除容器（保留 wifi-data 卷）
 make logs        # 跟踪容器日志
 make smoke       # 对 http://127.0.0.1:18080 执行冒烟测试
@@ -148,6 +162,7 @@ python3 scripts/deploy_to_remote.py \
 | `--port` / `WIFI_REMOTE_PORT` | SSH 端口，默认 22 |
 | `--password` / `WIFI_REMOTE_PASSWORD` | SSH 密码（使用密钥或 agent 时可省略） |
 | `--key` / `WIFI_REMOTE_KEY` | SSH 私钥路径（可选；不提供密码与密钥时尝试 SSH agent/默认密钥） |
+| `--key-passphrase` / `WIFI_REMOTE_KEY_PASSPHRASE` | 加密 SSH 私钥的口令（可选） |
 | `--remote-dir` / `WIFI_REMOTE_DIR` | 远程部署目录，默认 `/opt/wifi-test-tool` |
 | `--base-url` / `WIFI_REMOTE_BASE_URL` | 远端健康检查与冒烟测试基础地址；默认取 `WIFI_LISTEN` 的端口（未设置时为 `18080`），即 `http://127.0.0.1:<port>` |
 | `--known-hosts` / `WIFI_REMOTE_KNOWN_HOSTS` | 可选 `known_hosts` 文件；提供时加载系统与指定主机密钥并启用 `RejectPolicy` 严格校验，省略时保持接受未知主机密钥的默认行为 |
@@ -156,6 +171,8 @@ python3 scripts/deploy_to_remote.py \
 | `--smoke` | 服务就绪后执行远端 `scripts/smoke.sh` |
 
 远程主机需要预先安装 Docker、Compose v2，并具备已接入的无线网卡。脚本会透传本地已导出的 `WIFI_*` 构建/运行变量（`WIFI_GO_MIRROR`、`WIFI_NODE_MIRROR`、`WIFI_NPM_REGISTRY`、`WIFI_UBUNTU_IMAGE`、`WIFI_GO_VERSION`、`WIFI_NODE_VERSION`、`WIFI_IMAGE`、`WIFI_VERSION`、`WIFI_REVISION`、`WIFI_LISTEN`、`WIFI_API_TOKEN`、`WIFI_AP_IP`、`WIFI_AP_DHCP_START`、`WIFI_AP_DHCP_END`、`WIFI_PORTAL_PORT`、`TZ`、`WIFI_DATA_DIR`、`WIFI_CAPTURES_DIR`、`WIFI_EVIDENCE_DIR`、`WIFI_RUN_DIR`）到远端 Compose；未导出的变量使用远端环境或默认值。若本地未设置 `WIFI_REVISION`，脚本会用本地 `git rev-parse --short HEAD` 自动填充。远端 `<remote-dir>/.env` 存在时会自动追加 `--env-file .env`；本地 `.env` 不会上传到远端。源码打包排除 `.git`、`.github`、`node_modules`、`__pycache__`、`.deploy`、本地 `.env*` 与抓包/日志文件等；`data/`、`dist/`、`bin/` 仅在顶层排除，`internal/webui/dist` 按相对路径单独排除（保留嵌套源码目录）。上传后会在清理目标目录前执行 `tar -tzf` 归档校验与路径穿越检查。
+
+> 若远端 `<remote-dir>/.env` 启用了 `WIFI_API_TOKEN` 且本地未同步导出该环境变量，请手动在远端携带 `WIFI_API_TOKEN` 执行 `scripts/smoke.sh`。
 
 ## 6. systemd 自启动（可选）
 
@@ -239,3 +256,10 @@ docker compose -f deploy/docker/docker-compose.yml down -v    # 停止并删除�
 docker logs --tail 200 wifi-test-tool
 docker compose -f deploy/docker/docker-compose.yml logs --tail 200 wifi-test-tool
 ```
+
+## 相关文档
+
+- [配置参考](CONFIGURATION.md) — 全部 `WIFI_*` 环境变量与备份说明
+- [API 参考](API.md) — 验证接口与常见错误码
+- [安全策略](../SECURITY.md) — 授权边界与内网隔离建议
+- [开发指南](DEVELOPMENT.md) — 本地源码构建与测试流程

@@ -1,5 +1,7 @@
 # API 参考（/api/v1）
 
+> [项目主页](../README.md) · [文档索引](README.md) · [安全策略](../SECURITY.md)
+
 基础地址：`http://<host>:18080/api/v1`。请求与响应一般为 JSON（UTF-8）；以下接口使用其他格式：
 
 - `POST /analysis/pcap/upload`、`POST /wordlists`（multipart）与合规证据上传：`multipart/form-data`；
@@ -7,6 +9,22 @@
 - `GET /compliance/assessments/{id}/report`：`text/markdown`；
 - `GET /compliance/assessments/{id}/export`：`application/zip`；
 - 钓鱼门户页面由 `WIFI_PORTAL_PORT`（默认 80）上的独立 HTTP 服务提供，不在 `/api/v1` 下。
+
+## 目录
+
+- [通用约定](#通用约定)
+- [系统](#系统)
+- [扫描与认证检测](#扫描与认证检测)
+- [热点管理](#热点管理)
+- [钓鱼测试](#钓鱼测试)
+- [DeAuth / 抓包 / 破解](#deauth--抓包--破解)
+- [明文传输检测](#明文传输检测)
+- [端口扫描](#端口扫描)
+- [PCAP 流量分析](#pcap-流量分析)
+- [WIDS 无线入侵检测](#wids-无线入侵检测)
+- [合规评估（WIFI_COMP_001 ~ 010）](#合规评估wifi_comp_001--010)
+- [DoS 测试](#dos-测试)
+- [任务](#任务)
 
 ## 通用约定
 
@@ -64,7 +82,7 @@
 {
   "interface": "wlx...", "scanned_at": "...", "duration_ms": 4200, "count": 12,
   "networks": [{
-    "ssid": "Office-AP", "bssid": "9e:40:88:1a:71:2a", "hidden": false,
+    "ssid": "Office-AP", "bssid": "aa:bb:cc:dd:ee:ff", "hidden": false,
     "channel": 6, "freq_mhz": 2437, "band": "2.4 GHz",
     "signal_dbm": -42, "signal_percent": 100, "privacy": true,
     "rsn": {"present":true,"version":1,"group_cipher":"CCMP","group_mgmt_cipher":"BIP-CMAC-128","pairwise_ciphers":["CCMP"],"auth_suites":["PSK","SAE"],"mfp":"required"},
@@ -105,7 +123,7 @@
 
 ```json
 {
-  "interface": "wlx30b49ec22c32", "ssid": "WiFi-Test-AP", "password": "12345678",
+  "interface": "wlx001122334455", "ssid": "WiFi-Test-AP", "password": "12345678",
   "band": "2.4", "channel": 6, "hidden": false, "isolate": false,
   "share_interface": "", "force": false
 }
@@ -132,7 +150,7 @@
 
 ```json
 {
-  "interface": "wlx30b49ec22c32", "ssid": "Free_WiFi",
+  "interface": "wlx001122334455", "ssid": "Free_WiFi",
   "band": "2.4", "channel": 6, "template": "wifi-auth", "title": "", "force": false
 }
 ```
@@ -175,7 +193,7 @@
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
 | GET | `/wordlists` | 内置 + 上传字典列表 |
-| POST | `/wordlists` | `multipart/form-data`（字段 `file`）或 JSON `{name, content}`；最大 64 MiB；不可覆盖内置字典 |
+| POST | `/wordlists` | `multipart/form-data`（字段 `file`，最大 64 MiB）或 JSON `{name, content}`（最大 4 MiB）；不可覆盖内置字典 |
 | DELETE | `/wordlists/{name}` | 仅删除上传字典 |
 
 ### `POST /crack`
@@ -186,7 +204,7 @@
 
 或自定义密码：`{ "capture": "...", "bssid": "...", "words": "12345678\npassword\n" }`（`wordlist` 与 `words` 二选一，自定义内容写临时文件并在任务结束后删除）。
 
-`expand_rules=true` 时先对字典词条做规则扩展（大小写、leet、0-999 数字后缀、1990-2026 年份、常见特殊后缀），生成临时扩展字典再交给 aircrack-ng；内置 370 词约生成 150 万候选（上限 300 万），任务结束自动删除临时文件。aircrack-ng 通过临时密钥文件输出精确口令（保留空格与特殊字符）。
+`expand_rules=true` 时先对字典词条做规则扩展（大小写、leet、0-999 数字后缀、1990-2026 年份、常见特殊后缀），生成临时扩展字典再交给 aircrack-ng；内置 370 词约生成 146 万候选（精确 1,456,896 条，上限 300 万），任务结束自动删除临时文件。aircrack-ng 通过临时密钥文件输出精确口令（保留空格与特殊字符）。
 
 任务结果：`found, key, key_not_found, keys_tested, keys_total, wordlist, exit_code`，启用规则扩展时额外返回 `expand_rules, expanded_candidates`。抓包无 EAPOL 数据或无有效握手时任务失败并说明原因；抓包不存在返回 404；`POST /crack` 指定不存在的字典返回 400（`wordlist` 校验错误）；`DELETE /wordlists/{name}` 删除不存在的上传字典返回 404。
 
@@ -202,7 +220,7 @@
 
 ```json
 {
-  "pcap": "plain-wlx...-20261228-120000.pcap", "pcap_bytes": 12345, "duration_sec": 30, "risk": "fail",
+  "pcap": "plain-wlx...-20261228-120000-<job>.pcap", "pcap_bytes": 12345, "duration_sec": 30, "risk": "fail",
   "http_requests": [{"time":"...","src_ip":"192.168.12.10","src_port":"43210","dst_ip":"1.2.3.4","dst_port":"80","method":"GET","host":"example.com","uri":"/login?user=a"}],
   "http_requests_truncated": false,
   "cleartext_credentials": [{"time":"...","src_ip":"...","dst_ip":"...","protocol":"HTTP","info":"Authorization: Basic ..."}],
@@ -211,7 +229,7 @@
 }
 ```
 
-`risk=fail` 当存在 HTTP 请求、明文凭证或 FTP/Telnet/POP/IMAP/SMTP 报文。
+`risk=fail` 当存在 IPv4/IPv6 明文 HTTP 请求、明文凭证或 FTP/Telnet/POP/IMAP/SMTP/MQTT 报文。
 
 ## 端口扫描
 
@@ -364,3 +382,10 @@
 | GET | `/jobs/{id}` | 任务快照 |
 | GET | `/jobs/{id}/log?offset=N` | `{offset,next_offset,chunk,status,job}` 增量日志（已去除 ANSI 转义与控制字符） |
 | DELETE | `/jobs/{id}` | 请求取消任务（进程组终止 + 清理 monitor 接口）；返回 `{stopping, job}`，任务记录存在但已结束时 `stopping=false` |
+
+## 相关文档
+
+- [系统架构](ARCHITECTURE.md) — 后端分层、任务模型与无线接口策略
+- [配置参考](CONFIGURATION.md) — `WIFI_API_TOKEN`、上传限制与运行时环境变量
+- [合规评估指南](COMPLIANCE.md) — `WIFI_COMP_001~010` 自动评估与证据归档
+- [部署与运维](DEPLOY.md) — Docker 部署与 `smoke.sh` 验证

@@ -15,7 +15,7 @@ ARG NODE_VERSION=20.19.0
 ARG GO_MIRROR=https://go.dev/dl
 ARG NODE_MIRROR=https://nodejs.org/dist
 ARG NPM_REGISTRY=https://registry.npmjs.org
-ARG OCI_VERSION=1.0.0
+ARG OCI_VERSION=1.1.0
 ARG OCI_REVISION=unknown
 ARG OCI_SOURCE=https://github.com/addxemmm/WIFI_Test_Tool
 

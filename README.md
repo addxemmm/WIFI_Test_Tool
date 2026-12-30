@@ -311,7 +311,7 @@ WIFI_REMOTE_HOST=<host> WIFI_REMOTE_USER=<user> WIFI_REMOTE_PASSWORD='<password>
 ## 目录结构
 
 ```text
-WiFi_Test_Tool/
+WIFI_Test_Tool/
 ├── cmd/server/                 # 服务入口、依赖装配与优雅退出
 ├── internal/
 │   ├── api/                    # /api/v1 路由、校验、同源保护、可选令牌鉴权、错误模型
@@ -331,9 +331,9 @@ WiFi_Test_Tool/
 │   └── wordlists/              # 内置弱口令字典
 ├── scripts/                    # 一键安装、构建、本地运行、冒烟测试、远程部署
 ├── docs/                       # API、架构、部署、配置、合规、测试点、开发文档
-├── .github/                    # CI、Issue/PR 模板、Dependabot
+├── .github/                    # CI、Issue/PR 模板
 ├── Makefile / VERSION / version.go
-├── SECURITY.md / CONTRIBUTING.md / CHANGELOG.md
+├── SECURITY.md / CONTRIBUTING.md / CODE_OF_CONDUCT.md / CHANGELOG.md
 └── LICENSE
 ```
 
@@ -349,6 +349,7 @@ WiFi_Test_Tool/
 - [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) — 开发环境、构建流程与测试约定
 - [SECURITY.md](SECURITY.md) — 安全策略、授权范围与漏洞报告
 - [CONTRIBUTING.md](CONTRIBUTING.md) — 贡献指南
+- [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md) — 行为准则
 - [CHANGELOG.md](CHANGELOG.md) — 版本变更记录
 
 ## 安全与授权
@@ -359,4 +360,4 @@ WiFi_Test_Tool/
 
 ## 贡献与许可
 
-欢迎通过 Issue 与 Pull Request 参与改进，提交前请阅读 [CONTRIBUTING.md](CONTRIBUTING.md) 并运行 `make check`。本项目基于 [MIT License](LICENSE) 开源。
+欢迎通过 Issue 与 Pull Request 参与改进，提交前请阅读 [CONTRIBUTING.md](CONTRIBUTING.md) 与 [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md) 并运行 `make check`。本项目基于 [MIT License](LICENSE) 开源。

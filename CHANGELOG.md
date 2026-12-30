@@ -28,13 +28,14 @@
 - 统一 `AppIcon.vue` 图标系统、`TargetApPicker.vue` 目标 AP 选择器、`FileDropzone.vue` 拖放上传、`SignalBars.vue` 信号条、`CommandPalette.vue` 命令面板、焦点管理工具 `focusTrap.js`；扫描页增加纯 SVG 2.4/5 GHz 信道占用图、筛选/排序/CSV/JSON 导出与跨页动作；热点/钓鱼/运行任务顶部实时状态条。
 - 可选 `WIFI_API_TOKEN` API 令牌鉴权（`Authorization: Bearer <token>` 或 `X-API-Key: <token>`，`/api/v1/health` 豁免）；`GET /api/v1/interfaces` 增加 `busy_by`；`POST /scan` 增加 `rsn.group_mgmt_cipher` 与 Wi-Fi 6E/7 代际；`POST /deauth`/`capture/handshake`/`wids`/`dos` 增加 `force`，`POST /deauth` 增加 `channel`；合规自动评估支持 `mode`/`timeout_ms`，用例更新支持 `clear_findings`，任务列表接口返回 `stopping`。
 - 新增一键安装部署脚本 `scripts/install.sh`（支持 `--mirror cn|official`、`--port`、`--token`、`--no-smoke`、`--force-env`）与 `make install` 目标；`docker-compose.yml`、`.env.example` 与 `deploy_to_remote.py` 支持透传 `WIFI_API_TOKEN` 并让 DHCP 范围留空自动派生；`smoke.sh` 支持在配置 `WIFI_API_TOKEN` 时自动校验 401 与 Bearer 请求。
+- `internal/webui` 测试改为通过 `handlerWithFS` + `testing/fstest.MapFS` 自包含运行（不依赖预先构建前端产物）；`CrackView` 底部抓包文件与字典管理改为全宽堆叠布局，避免操作按钮被裁切。
 - 新增 `internal/wifi/radio.go` 与配套测试，覆盖 per-PHY 租约、上行保护、扫描解析、防火墙规则、热点/门户互斥、任务关闭、并发工具探测、配置派生、合规持久化重载与 CVE 审计、TLS/无线解析/端口扫描加固回归。
 
 ### 变更
 
 - `GET /api/v1/tools` 探测 14 项工具（新增 `iptables`、`usb_modeswitch`），并发探测并只缓存完整结果；未显式设置 DHCP 范围时按 `WIFI_AP_IP` 的 `/24` 前缀自动派生 `.10`–`.200`。
 - 明文/PCAP 分析最多保留 200 条 HTTP 请求（`http_requests_truncated`），上传 PCAP 文件名改为 `up-<YYYYMMDD-HHMMSS>-<8hex>-<base><ext>`；合规 ZIP 证据路径改为 `<evID>_<filename>`。
-- 文档同步：README、CHANGELOG 与 `docs/` 全面更新至 Round-1/Round-2 实际行为（合规持久化、API 字段与错误码、射频互斥/控制面隔离、部署脚本与冒烟测试、前端响应式与命令面板等）。
+- 文档同步：同步更新 README、CHANGELOG 与 `docs/` 全部技术文档至 `v1.1.0` 实际行为（合规持久化、API 字段与错误码、射频互斥/控制面隔离、部署脚本与冒烟测试、前端响应式与命令面板等）。
 
 ### 安全
 

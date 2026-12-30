@@ -19,7 +19,8 @@
 - 想集成或编写自动化脚本：[API.md](API.md)。
 - 想部署到测试主机：[DEPLOY.md](DEPLOY.md)。
 - 想做安全测试设计或合规评估：[SECURITY_TEST_POINTS.md](SECURITY_TEST_POINTS.md)、[COMPLIANCE.md](COMPLIANCE.md)。
-- 想参与开发：[DEVELOPMENT.md](DEVELOPMENT.md)、[CONTRIBUTING.md](../CONTRIBUTING.md)。
+- 想参与开发：[DEVELOPMENT.md](DEVELOPMENT.md)、[CONTRIBUTING.md](../CONTRIBUTING.md)、[CODE_OF_CONDUCT.md](../CODE_OF_CONDUCT.md)。
+- 安全策略与版本变更：[SECURITY.md](../SECURITY.md)、[CHANGELOG.md](../CHANGELOG.md)。
 
 ## 文档约定
 

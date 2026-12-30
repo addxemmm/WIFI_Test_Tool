@@ -1,5 +1,7 @@
 # 开发指南
 
+> [项目主页](../README.md) · [文档索引](README.md) · [贡献指南](../CONTRIBUTING.md)
+
 ## 1. 环境准备
 
 - **Go**：1.22+（`go.mod` 声明 `go 1.22`，无第三方依赖）
@@ -23,6 +25,7 @@ make test         # go test -race -count=1 ./...
 make vet          # go vet ./...
 make fmt          # gofmt -w cmd internal version.go
 make check        # gofmt 检查 + go vet + go test -race + 前端构建
+make install      # 一键 Docker Compose 安装部署与冒烟验证
 make docker       # 构建 Docker 镜像（透传 .env）
 make up           # docker compose up -d --build
 make smoke        # 对本地服务执行冒烟脚本
@@ -66,7 +69,7 @@ internal/webui/    go:embed、预计算 SHA-256 ETag/304、缺失 assets 404 与
 web/src/           Vue 3 响应式前端（store.js / views / components / api.js / i18n.js / router.js / toast.js / styles.css）
 web/src/components/ AppIcon、CommandPalette（Ctrl+K）、TargetApPicker、FileDropzone、JobTerminal、InterfaceSelect、ConfirmModal、SignalBars
 deploy/            Dockerfile、Compose、entrypoint、systemd、内置字典
-scripts/           构建、运行、冒烟、远程部署脚本
+scripts/           一键安装（install.sh）、构建、运行、冒烟、远程部署脚本
 docs/              项目文档
 ```
 
@@ -105,7 +108,7 @@ docs/              项目文档
 
 ## 6. 测试策略
 
-- **单元测试**：使用 `internal/testutil.FakeRunner` 模拟外部命令输出（如 iw/tshark/aircrack-ng/hostapd），不依赖真实网卡与 root 权限；`internal/{config,job,system,sysop,wifi}` 覆盖配置派生、任务关闭、并发探测、PHY 租约、防火墙规则与解析边界。
+- **单元测试**：使用 `internal/testutil.FakeRunner` 模拟外部命令输出（如 iw/tshark/aircrack-ng/hostapd），不依赖真实网卡与 root 权限；`internal/attack/*_test.go` 覆盖无线/TLS/PCAP/握手/破解/端口扫描解析与边界；`internal/{config,job,system,sysop,wifi}` 覆盖配置派生、任务关闭、并发探测、PHY 租约、防火墙规则与解析边界；`internal/webui/handler_test.go` 通过 `handlerWithFS` + `testing/fstest.MapFS` 自包含运行，不依赖预先构建前端产物。
 - **API 测试**：`internal/api/*_test.go` 使用 `httptest` 验证路由、校验、错误码、同源/代理、上传文件名清洗、热点/钓鱼互斥与合规/分析/任务接口。
 - **合规测试**：`internal/compliance/compliance_test.go` 与 `hardening_test.go` 覆盖模板、CRUD、持久化重载、自动评估准确性、证据、报告、ZIP 导出与 CVE 基线。
 - **测试范围**：`go test -race -count=1 ./...` 全部为离线测试；涉及真实无线接口的验证在授权 Linux 测试主机执行（见 [DEPLOY.md](DEPLOY.md)）。
@@ -133,8 +136,15 @@ docs/              项目文档
 4. 提交并打标签：
 
 ```bash
-git tag -a v1.0.0 -m "WiFi Test Tool v1.0.0"
+git tag -a v1.1.0 -m "WiFi Test Tool v1.1.0"
 git push origin main --tags
 ```
 
 5. 部署到目标测试主机并完成验证（见 [DEPLOY.md](DEPLOY.md)）。
+
+## 相关文档
+
+- [系统架构](ARCHITECTURE.md) — 组件分层与设计约束
+- [API 参考](API.md) — `/api/v1` 接口定义
+- [贡献指南](../CONTRIBUTING.md) — PR 与提交规范
+- [部署与运维](DEPLOY.md) — 镜像构建与发布验证

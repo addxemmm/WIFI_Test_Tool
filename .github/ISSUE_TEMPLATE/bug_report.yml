@@ -13,7 +13,7 @@ body:
     attributes:
       label: 版本 / Commit
       description: 控制台系统页或镜像标签显示的版本，以及 commit SHA（如可提供）
-      placeholder: "1.0.0 / 881c933"
+      placeholder: "1.1.0 / <commit-sha>"
     validations:
       required: true
   - type: dropdown

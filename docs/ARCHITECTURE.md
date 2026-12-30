@@ -1,5 +1,7 @@
 # 架构说明
 
+> [项目主页](../README.md) · [文档索引](README.md) · [安全策略](../SECURITY.md)
+
 ## 1. 总体
 
 WiFi Test Tool 是一个**单容器、无数据库**的 Wi-Fi 安全测试与合规评估 Web 平台：
@@ -16,7 +18,7 @@ flowchart TB
   end
   subgraph Container["WiFi Test Tool 容器 (host network + privileged)"]
     HTTP["net/http + go:embed 前端资源"]
-    API["internal/api 路由/校验/同源保护"]
+    API["internal/api 路由/校验/同源/可选鉴权"]
     WIFI["internal/wifi 扫描/AP/门户"]
     ATK["internal/attack DeAuth/握手/破解/明文/端口/DoS/WIDS/PCAP"]
     COMP["internal/compliance 评估/证据/报告/CVE 基线"]
@@ -135,4 +137,9 @@ DeAuth、握手抓包、密码破解、明文抓包、DoS、WIDS 作为后台任
 | `/data/evidence` | 每个评估的 `assessment.json` 元数据与自动/人工证据文件（按评估 ID 分目录） |
 | `/run/wifi-test-tool` | 热点/门户运行时配置、临时字典、扩展字典 |
 
-详见 [CONFIGURATION.md](CONFIGURATION.md) 与 [DEPLOY.md](DEPLOY.md)。
+## 相关文档
+
+- [API 参考](API.md) — `/api/v1` 接口契约与错误码
+- [配置参考](CONFIGURATION.md) — 环境变量、资源限制与数据持久化
+- [部署与运维](DEPLOY.md) — 容器运行参数、升级备份与排查
+- [开发指南](DEVELOPMENT.md) — 后端/前端开发约定与测试策略

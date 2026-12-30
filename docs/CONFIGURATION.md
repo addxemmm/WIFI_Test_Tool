@@ -1,6 +1,18 @@
 # 配置参考
 
+> [项目主页](../README.md) · [文档索引](README.md) · [安全策略](../SECURITY.md)
+
 WiFi Test Tool 不依赖配置文件或数据库，全部运行时配置通过环境变量提供，容器部署时由 `deploy/docker/docker-compose.yml` 与项目根目录 `.env` 注入。
+
+## 目录
+
+- [1. 配置方式](#1-配置方式)
+- [2. 应用运行时变量](#2-应用运行时变量)
+- [3. 构建与镜像变量](#3-构建与镜像变量)
+- [4. 网络、容器与权限](#4-网络容器与权限)
+- [5. 上传与资源限制](#5-上传与资源限制)
+- [6. 数据与持久化](#6-数据与持久化)
+- [7. 配置校验清单](#7-配置校验清单)
 
 ## 1. 配置方式
 
@@ -13,7 +25,7 @@ docker compose -f deploy/docker/docker-compose.yml --env-file .env up -d
 说明：
 
 - `.env` 已被 `.gitignore` 忽略，不要提交到仓库。
-- 使用 [`scripts/deploy_to_remote.py`](../scripts/deploy_to_remote.py) 部署时，脚本会透传本地已导出的 `WIFI_*` 构建/运行变量（见脚本中的 `env_keys`）；远程主机也可自行维护 `deploy/docker/.env` 或项目根目录 `.env`。
+- 使用 [`scripts/deploy_to_remote.py`](../scripts/deploy_to_remote.py) 部署时，脚本会透传本地已导出的 `WIFI_*` 构建/运行变量（见脚本中的 `ENV_KEYS`）；远端持久化 `.env` 请放在 `<remote-dir>/.env`（项目根目录，不要放在 `deploy/docker/.env`，因为部署同步时会覆盖 `deploy/` 目录）。
 - 未在 `.env` 中设置的项目使用下表默认值。
 
 ## 2. 应用运行时变量
@@ -53,14 +65,14 @@ docker compose -f deploy/docker/docker-compose.yml --env-file .env up -d
 
 | 变量 | 默认值 | 说明 |
 | --- | --- | --- |
-| `WIFI_IMAGE` | `wifi-test-tool:1.0.0` | 本地镜像名称与标签 |
+| `WIFI_IMAGE` | `wifi-test-tool:1.1.0` | 本地镜像名称与标签 |
 | `WIFI_UBUNTU_IMAGE` | `ubuntu:22.04` | 基础镜像（可用内部镜像仓库覆盖） |
 | `WIFI_GO_VERSION` | `1.22.12` | Go 工具链版本（构建阶段下载 tarball） |
 | `WIFI_NODE_VERSION` | `20.19.0` | Node.js 版本（构建阶段下载 tarball） |
 | `WIFI_GO_MIRROR` | `https://go.dev/dl` | Go 下载源前缀 |
 | `WIFI_NODE_MIRROR` | `https://nodejs.org/dist` | Node.js 下载源前缀 |
 | `WIFI_NPM_REGISTRY` | `https://registry.npmjs.org` | npm registry |
-| `WIFI_VERSION` | `1.0.0` | 写入 OCI 镜像标签 `org.opencontainers.image.version` |
+| `WIFI_VERSION` | `1.1.0` | 写入 OCI 镜像标签 `org.opencontainers.image.version` |
 | `WIFI_REVISION` | `unknown` | 写入 OCI 镜像标签 `org.opencontainers.image.revision`（建议传 git commit） |
 
 国内环境常用配置：
@@ -136,3 +148,9 @@ docker exec wifi-test-tool tar czf - -C /data captures evidence wordlists > wifi
 - 启动后访问 `/api/v1/system` 或 `/api/v1/tools` 确认接口、驱动、工具链（14 项，含 `iptables`、`usb_modeswitch`）状态正常。
 - 修改 `WIFI_LISTEN` 后同步调整反向代理与防火墙规则；镜像内 Docker `HEALTHCHECK` 会自动从 `WIFI_LISTEN` 解析端口。
 - 如需跨网访问，请在反向代理层启用 HTTPS 与认证；内网隔离环境可按需设置 `WIFI_API_TOKEN`，但不要直接将无鉴权的 `18080` 暴露到公网。
+
+## 相关文档
+
+- [部署与运维](DEPLOY.md) — 安装脚本、Docker Compose 与远程发布
+- [API 参考](API.md) — `WIFI_API_TOKEN` 与各接口参数限制
+- [安全策略](../SECURITY.md) — 授权范围与安全模型

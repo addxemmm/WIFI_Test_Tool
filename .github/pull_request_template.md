@@ -14,9 +14,9 @@
 
 <!-- 列出实际执行过的命令与结果；涉及界面变更请附截图或说明；涉及主动无线测试请说明授权测试环境 -->
 
-- [ ] `make check`（gofmt + go vet + go test + 前端构建）通过
+- [ ] `make check`（gofmt + go vet + go test -race + 前端构建）通过
 - [ ] 如修改 Dockerfile/Compose/entrypoint/依赖，已构建镜像验证
-- [ ] 如修改 API/配置/用户可见行为，已同步更新 docs 与 `.env.example`
+- [ ] 如修改 API/配置/用户可见行为，已同步更新 docs、`CHANGELOG.md` 与 `.env.example`
 - [ ] 新增/修改的测试可离线、确定性运行，不依赖真实无线硬件
 
 ## 兼容性与部署影响
