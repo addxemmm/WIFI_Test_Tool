@@ -1,0 +1,35 @@
+# Node / frontend build output
+web/node_modules/
+web/dist/
+internal/webui/dist/*
+!internal/webui/dist/.gitkeep
+
+# Go build output
+bin/
+*.exe
+*.test
+coverage.out
+coverage.html
+
+# Local configuration and runtime data (never commit)
+.env
+.env.*
+!.env.example
+data/
+*.pcap
+*.cap
+*.pcapng
+*.csv
+*.log
+
+# Local deployment scratch
+.deploy/
+__pycache__/
+*.pyc
+
+# OS / editor
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.swp

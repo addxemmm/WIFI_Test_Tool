@@ -1,0 +1,17 @@
+.git
+.gitignore
+.github
+.env
+.env.*
+web/node_modules
+web/dist
+internal/webui/dist
+bin
+data
+*.pcap
+*.cap
+*.pcapng
+*.tar.gz
+docs
+*.md
+deploy/systemd

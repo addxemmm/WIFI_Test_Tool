@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: 安全漏洞报告（私密）
+    url: https://github.com/addxemmm/WIFI_Test_Tool/security/advisories/new
+    about: 请通过 GitHub Security Advisories 私下报告安全漏洞，不要公开披露细节。
+  - name: 使用与部署文档
+    url: https://github.com/addxemmm/WIFI_Test_Tool/tree/main/docs
+    about: 部署、配置、API 与合规评估文档。
